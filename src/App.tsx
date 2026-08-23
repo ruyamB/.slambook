@@ -871,6 +871,7 @@ function DashboardPage({ onOpenWalletModal }: { onOpenWalletModal: () => void })
     submitWithImage,
     retryContribution,
     advanceContribution,
+    enableUsdcRewards,
     authError,
     clearError,
     refreshBalance,
@@ -885,6 +886,7 @@ function DashboardPage({ onOpenWalletModal }: { onOpenWalletModal: () => void })
   const [isSigning, setIsSigning] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
+  const [usdcStatus, setUsdcStatus] = useState<'idle' | 'busy' | 'ok'>('idle');
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -906,6 +908,12 @@ function DashboardPage({ onOpenWalletModal }: { onOpenWalletModal: () => void })
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleEnableUsdc = async () => {
+    setUsdcStatus('busy');
+    const ok = await enableUsdcRewards();
+    setUsdcStatus(ok ? 'ok' : 'idle');
   };
 
   const totalTokens = contributions.reduce((sum, c) => sum + c.tokensEarned, 0);
@@ -995,6 +1003,22 @@ function DashboardPage({ onOpenWalletModal }: { onOpenWalletModal: () => void })
             <p className="t-mono text-[11px] text-red-500">{authError}</p>
             <button onClick={clearError} className="t-mono text-[10px] uppercase text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0">
               Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* X402 USDC Rewards Enablement */}
+        {usdcStatus !== 'ok' && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border border-primary/30 bg-primary/5 rounded-sm px-4 py-3">
+            <p className="t-mono text-[11px] text-muted-foreground">
+              One-time step: opt your wallet into testnet USDC so "Claim via X402" settles on-chain and appears on the facilitator dashboard.
+            </p>
+            <button
+              onClick={handleEnableUsdc}
+              disabled={usdcStatus === 'busy'}
+              className="t-mono text-[10px] uppercase tracking-wide px-3 py-2 rounded-sm border border-primary/40 bg-primary/5 text-primary hover:bg-primary/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+            >
+              {usdcStatus === 'busy' ? 'Waiting for wallet…' : 'Enable USDC Rewards'}
             </button>
           </div>
         )}

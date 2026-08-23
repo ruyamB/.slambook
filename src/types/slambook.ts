@@ -38,6 +38,8 @@ export interface WalletAuthContextType {
   submitWithImage: (data: { title: string; author: string; type: 'pages' | 'marginalia' | 'memory'; imageFile: File }) => Promise<{ ok: boolean; scoring?: any; ocr?: any }>;
   retryContribution: (id: string) => Promise<boolean>;
   advanceContribution: (id: string, action: 'settle') => Promise<boolean>;
+  /** Signs + broadcasts a USDC opt-in with the connected wallet so x402 rewards can settle. Resolves false on failure. */
+  enableUsdcRewards: () => Promise<boolean>;
   authError: string | null;
   clearError: () => void;
   refreshBalance: () => Promise<void>;

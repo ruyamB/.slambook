@@ -112,16 +112,20 @@ export function WalletAuthProvider({ children }: { children: ReactNode }) {
   const ensureRewardOptIn = useCallback(async (
     address: string,
     walletType: AlgorandWalletType,
-    currentNetwork: AlgorandNetwork
-  ) => {
+    currentNetwork: AlgorandNetwork,
+    silent = true
+  ): Promise<boolean> => {
     const cfg = ALGORAND_NETWORKS[currentNetwork] || ALGORAND_NETWORKS.mainnet;
-    if (!cfg.isTestnet) return;
+    if (!cfg.isTestnet) {
+      if (!silent) setAuthError('USDC rewards settle on testnet - switch the network toggle to testnet first.');
+      return false;
+    }
     try {
       const algodClient = new algosdk.Algodv2(cfg.algodToken, cfg.algodUrl, cfg.algodPort);
       const info: any = await algodClient.accountInformation(address).do();
       const assets: Array<Record<string, any>> = info.assets || [];
       const alreadyOptedIn = assets.some((a) => String(a.assetId ?? a['asset-id']) === '10458941');
-      if (alreadyOptedIn) return;
+      if (alreadyOptedIn) return true;
 
       const params = await algodClient.getTransactionParams().do();
       const optInTxn = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
@@ -162,13 +166,29 @@ export function WalletAuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (!signedBytes) return;
+      if (!signedBytes) {
+        if (!silent) setAuthError('The wallet did not return a signed opt-in transaction.');
+        return false;
+      }
       await algodClient.sendRawTransaction(signedBytes).do();
       console.log('[Slambook] USDC reward opt-in submitted for', address);
+      return true;
     } catch (err: any) {
-      console.warn('[Slambook] USDC reward opt-in skipped:', err?.message || err);
+      const message = err?.message || String(err);
+      console.warn('[Slambook] USDC reward opt-in skipped:', message);
+      if (!silent) setAuthError(`USDC opt-in failed: ${message}`);
+      return false;
     }
   }, []);
+
+  // Explicit, user-facing way to enable x402 USDC rewards (dashboard button)
+  const enableUsdcRewards = useCallback(async (): Promise<boolean> => {
+    if (!walletAddress || !activeWalletId) {
+      setAuthError('Connect an Algorand wallet first to enable USDC rewards.');
+      return false;
+    }
+    return ensureRewardOptIn(walletAddress, activeWalletId, network, false);
+  }, [walletAddress, activeWalletId, network, ensureRewardOptIn]);
 
   // Manage contributions per wallet address with DB sync & local storage cache
   const [contributions, setContributions] = useState<SlambookContribution[]>([]);
@@ -722,6 +742,7 @@ export function WalletAuthProvider({ children }: { children: ReactNode }) {
     submitWithImage,
     retryContribution,
     advanceContribution,
+    enableUsdcRewards,
     authError,
     clearError,
     refreshBalance,
@@ -742,6 +763,7 @@ export function WalletAuthProvider({ children }: { children: ReactNode }) {
       submitWithImage,
       retryContribution,
       advanceContribution,
+      enableUsdcRewards,
     authError,
     clearError,
     refreshBalance,

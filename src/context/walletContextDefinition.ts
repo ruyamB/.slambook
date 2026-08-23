@@ -20,6 +20,7 @@ export const WalletAuthContext = createContext<WalletAuthContextType>({
   submitWithImage: async () => ({ ok: false }),
   retryContribution: async () => false,
   advanceContribution: async () => false,
+  enableUsdcRewards: async () => false,
   authError: null,
   clearError: () => { },
   refreshBalance: async () => { },
