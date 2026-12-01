@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { query } from '../db/index';
 import { walletAddressSchema, challengeSchema } from '../validation';
-import { NONCE_TTL_MS } from '../middleware/auth';
+import { NONCE_TTL_MS, requireWalletAuth, issueSessionToken, type AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 
@@ -119,10 +119,18 @@ router.post('/connect', async (req: Request, res: Response) => {
 });
 
 // GET /api/users/:walletAddress
+/**
+ * POST /api/users/session  (signed-challenge auth)
+ * Trades one wallet signature for a 12-hour session token.
+ */
+router.post('/session', requireWalletAuth, (req: AuthenticatedRequest, res: Response) => {
+  return res.json({ success: true, ...issueSessionToken(req.user!.walletAddress) });
+});
+
 router.get('/:walletAddress', async (req: Request, res: Response) => {
   try {
     const { walletAddress } = req.params;
-    const trimmedWallet = walletAddress.trim();
+    const trimmedWallet = String(walletAddress).trim();
 
     if (!algosdk.isValidAddress(trimmedWallet)) {
       return res.status(400).json({ error: 'Invalid Algorand address parameter' });

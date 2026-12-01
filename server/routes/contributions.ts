@@ -1,31 +1,34 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import multer from 'multer';
-import { query } from '../db/index';
+import { query, withTransaction } from '../db/index';
 import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
-import { createContributionSchema, contributionTypeSchema, ALGORAND_ADDRESS } from '../validation';
-import { ocrAnnotationImage, scoreAnnotation } from '../services/groq';
+import { contributionTypeSchema, ALGORAND_ADDRESS } from '../validation';
+import { dispatchScoring } from '../services/scorer';
 import { z } from 'zod';
 
 const router = Router();
 
-const TYPE_TOKEN_MULTIPLIERS: Record<z.infer<typeof contributionTypeSchema>, number> = {
-  pages: 1.0,
-  marginalia: 1.45,
-  memory: 1.2,
-};
-
-function parseBody(schema: z.ZodTypeAny, req: Request, res: Response): unknown | null {
-  const result = schema.safeParse(req.body);
-  if (!result.success) {
-    res.status(400).json({
-      error: 'Invalid request body',
-      details: result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
-    });
-    return null;
-  }
-  return result.data;
-}
+/** Public shape of a contribution (no image bytes, no internal errors). */
+const CONTRIBUTION_SELECT = `
+      SELECT
+        id,
+        wallet_address as "walletAddress",
+        title,
+        author,
+        type,
+        annotation,
+        status,
+        COALESCE(final_score, ai_score) as "score",
+        ai_score as "aiScore",
+        final_score as "finalScore",
+        ai_scoring->'dimensions' as "dimensions",
+        reward_base_units::text as "rewardBaseUnits",
+        payout_tx_id as "payoutTxId",
+        reject_reason as "rejectReason",
+        submitted_at as "submittedAt",
+        updated_at as "updatedAt"
+      FROM contributions`;
 
 // GET /api/contributions?wallet=...
 router.get('/', async (req: Request, res: Response) => {
@@ -35,21 +38,7 @@ router.get('/', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Invalid Algorand address in `wallet` query parameter' });
     }
 
-    let sql = `
-      SELECT
-        id,
-        wallet_address as "walletAddress",
-        title,
-        author,
-        type,
-        annotation,
-        rarity_score as "rarityScore",
-        status,
-        tokens_earned as "tokensEarned",
-        sha256_hash as "sha256Hash",
-        submitted_at as "submittedAt"
-      FROM contributions
-    `;
+    let sql = CONTRIBUTION_SELECT;
     const params: string[] = [];
 
     if (parsed.success && req.query.wallet) {
@@ -71,194 +60,89 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/contributions  (requires Ed25519-signed challenge auth)
-// The wallet address is taken exclusively from the verified signature —
-// never from the request body.
-router.post('/', requireWalletAuth, async (req: AuthenticatedRequest, res: Response) => {
-  try {
-    const data = parseBody(createContributionSchema, req, res);
-    if (!data) return;
-
-    const { title, author, type, annotation, sha256Hash, rawMetadata } =
-      data as z.infer<typeof createContributionSchema>;
-
-    // Server-derived values — client input for these is ignored
-    const walletAddress = req.user!.walletAddress;
-    const contribId = `ALGO-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    const rarityScore = Math.floor(Math.random() * 40) + 60; // placeholder until validator agents are wired up
-    const tokensEarned = Math.floor(rarityScore * TYPE_TOKEN_MULTIPLIERS[type]);
-    const status = 'Pending';
-
-    // 1. Upsert User in `users` table
-    await query(`
-      INSERT INTO users (wallet_address, network, last_seen_at)
-      VALUES ($1, 'mainnet', NOW())
-      ON CONFLICT (wallet_address)
-      DO UPDATE SET last_seen_at = NOW();
-    `, [walletAddress]);
-
-    // 2. Insert Contribution in `contributions` table
-    const insertResult = await query(`
-      INSERT INTO contributions (
-        id, wallet_address, title, author, type, annotation,
-        rarity_score, status, tokens_earned, sha256_hash, raw_metadata, submitted_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
-      RETURNING
-        id,
-        wallet_address as "walletAddress",
-        title,
-        author,
-        type,
-        annotation,
-        rarity_score as "rarityScore",
-        status,
-        tokens_earned as "tokensEarned",
-        submitted_at as "submittedAt";
-    `, [
-      contribId,
-      walletAddress,
-      title,
-      author,
-      type,
-      annotation || '',
-      rarityScore,
-      status,
-      tokensEarned,
-      sha256Hash || null,
-      rawMetadata ? JSON.stringify(rawMetadata) : '{}',
-    ]);
-
-    // 3. Record Initial Multi-Agent Audit in `validator_audits`
-    await query(`
-      INSERT INTO validator_audits (contribution_id, agent_id, score, findings, consensus_reached)
-      VALUES
-        ($1, 'agent-alpha-provenance', $2, '{"editionVerified": true, "isbnMatch": true}'::jsonb, true),
-        ($1, 'agent-beta-density', $3, '{"linguisticEntropy": 0.85, "marginaliaNovelty": true}'::jsonb, true),
-        ($1, 'agent-gamma-valuation', $4, jsonb_build_object('tokenMultiplier', $5::numeric, 'demandIndex', 'high'), true);
-    `, [
-      contribId,
-      rarityScore * 0.95,
-      rarityScore * 1.02,
-      tokensEarned,
-      TYPE_TOKEN_MULTIPLIERS[type],
-    ]);
-
-    console.log(`[Contribution] ${walletAddress} submitted ${contribId} (${type}, rarity ${rarityScore})`);
-
-    return res.status(201).json({
-      success: true,
-      contribution: insertResult.rows[0],
-    });
-  } catch (error: any) {
-    console.error('Error inserting Algorand contribution into Neon DB:', error);
-    return res.status(500).json({ error: 'Failed to record contribution' });
-  }
-});
-
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // Vercel caps request bodies at ~4.5 MB; the client compresses first.
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+  limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
   fileFilter: (_req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) cb(null, true);
-    else cb(new Error('Only image files are allowed'));
+    if (/^image\/(jpeg|png|webp)$/.test(file.mimetype)) cb(null, true);
+    else cb(new Error('Only JPEG, PNG or WebP images are allowed'));
   },
 });
 
-// POST /api/contributions/analyze  (image → Groq OCR → Slambook scoring → DB)
-// Accepts multipart/form-data: title, author, type, image (field "image")
-router.post('/analyze', requireWalletAuth, upload.single('image'), async (req: AuthenticatedRequest, res: Response) => {
+const uploadFieldsSchema = z.object({
+  title: z.string().trim().max(300).optional().default(''),
+  author: z.string().trim().max(200).optional().default(''),
+  type: contributionTypeSchema.optional().default('marginalia'),
+});
+
+/**
+ * POST /api/contributions  (wallet auth; multipart: image, type, title?, author?)
+ * Stores the photo and queues it for the open-model scorer. The wallet address
+ * comes only from the verified signature.
+ */
+router.post('/', requireWalletAuth, (req, res, next) => {
+  upload.single('image')(req, res, (err: unknown) => {
+    if (err) {
+      const message = (err as { code?: string }).code === 'LIMIT_FILE_SIZE' ? 'Image is larger than 4 MB' : (err as Error).message;
+      return res.status(400).json({ error: message });
+    }
+    next();
+  });
+}, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const walletAddress = req.user!.walletAddress;
-    const title = String((req.body as any)?.title || '').trim();
-    const author = String((req.body as any)?.author || '').trim();
-    const typeRaw = String((req.body as any)?.type || 'memory').trim() as z.infer<typeof contributionTypeSchema>;
-    const type = (['pages', 'marginalia', 'memory'] as const).includes(typeRaw as any) ? typeRaw : 'memory';
+    const fields = uploadFieldsSchema.safeParse(req.body ?? {});
+    if (!fields.success) return res.status(400).json({ error: 'Invalid fields' });
+    if (!req.file) return res.status(400).json({ error: 'A photo of the page is required (field "image")' });
 
-    if (!title || !author) {
-      return res.status(400).json({ error: 'title and author are required' });
-    }
-    if (!req.file) {
-      return res.status(400).json({ error: 'Annotation image is required (field "image")' });
-    }
-
-    const mimeType = req.file.mimetype;
-    const base64 = req.file.buffer.toString('base64');
-
-    // 1. OCR via Groq vision
-    let ocr: Awaited<ReturnType<typeof ocrAnnotationImage>>;
-    try {
-      ocr = await ocrAnnotationImage(base64, mimeType);
-    } catch (e: any) {
-      console.error('[Groq OCR] failed:', e.message);
-      return res.status(502).json({ error: 'Failed to scan annotation image', details: e.message });
-    }
-
-    if (!ocr.annotation_text) {
-      return res.status(422).json({ error: 'No handwritten annotation detected in the image. Try a clearer, closer crop.', ocr });
-    }
-
-    // 2. Score via Slambook agent
-    let scoring: Awaited<ReturnType<typeof scoreAnnotation>>;
-    try {
-      scoring = await scoreAnnotation(ocr);
-    } catch (e: any) {
-      console.error('[Groq Scoring] failed:', e.message);
-      return res.status(502).json({ error: 'Failed to score annotation', details: e.message, ocr });
-    }
-
-    const rarityScore = Math.max(0, Math.min(100, scoring.overall));
-    const tokensEarned = Math.floor(rarityScore * TYPE_TOKEN_MULTIPLIERS[type]);
-    const contribId = `ALGO-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    const annotation = ocr.annotation_text;
-
-    // 3. Upsert user
-    await query(
-      `INSERT INTO users (wallet_address, network, last_seen_at) VALUES ($1, 'mainnet', NOW()) ON CONFLICT (wallet_address) DO UPDATE SET last_seen_at = NOW();`,
-      [walletAddress],
+    const { title, author, type } = fields.data;
+    const sha256 = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    const dupe = await query(
+      `SELECT c.id FROM contribution_images i JOIN contributions c ON c.id = i.contribution_id WHERE i.sha256 = $1 LIMIT 1`,
+      [sha256],
     );
+    if (dupe.rowCount) return res.status(409).json({ error: 'This exact photo was already submitted', contributionId: dupe.rows[0].id });
 
-    // 4. Insert contribution with Groq-derived score
-    const insertResult = await query(
-      `INSERT INTO contributions (id, wallet_address, title, author, type, annotation, rarity_score, status, tokens_earned, sha256_hash, raw_metadata, submitted_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Pending', $8, $9, $10, NOW())
-       RETURNING id, wallet_address as "walletAddress", title, author, type, annotation, rarity_score as "rarityScore", status, tokens_earned as "tokensEarned", submitted_at as "submittedAt";`,
-      [
-        contribId,
-        walletAddress,
-        title,
-        author,
-        type,
-        annotation,
-        rarityScore,
-        tokensEarned,
-        null,
-        JSON.stringify({ ocr, scoring }),
-      ],
-    );
+    const contribId = `SB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
-    // 5. Record audit from the Slambook agent
-    await query(
-      `INSERT INTO validator_audits (contribution_id, agent_id, score, findings, consensus_reached)
-       VALUES ($1, 'slambook-agent', $2, $3::jsonb, true)`,
-      [contribId, rarityScore, JSON.stringify({ ...scoring, ocr })],
-    );
-
-    console.log(`[Analyze] ${walletAddress} → ${contribId} score ${rarityScore} (groq)`);
-
-    return res.status(201).json({
-      success: true,
-      contribution: insertResult.rows[0],
-      ocr,
-      scoring,
+    await withTransaction(async (db) => {
+      await db.query(
+        `INSERT INTO users (wallet_address, network, last_seen_at) VALUES ($1, 'testnet', NOW())
+         ON CONFLICT (wallet_address) DO UPDATE SET last_seen_at = NOW()`,
+        [walletAddress],
+      );
+      await db.query(
+        `INSERT INTO contributions (id, wallet_address, title, author, type, annotation, rarity_score, status, tokens_earned, sha256_hash, submitted_at)
+         VALUES ($1, $2, $3, $4, $5, '', 0, 'Scoring', 0, $6, NOW())`,
+        [contribId, walletAddress, title || 'Untitled page', author || 'Unknown', type, sha256],
+      );
+      await db.query(
+        `INSERT INTO contribution_images (contribution_id, mime_type, bytes, sha256) VALUES ($1, $2, $3, $4)`,
+        [contribId, req.file!.mimetype, req.file!.buffer, sha256],
+      );
     });
-  } catch (error: any) {
-    // Multer fileFilter / size errors surface here
-    if (error?.message?.includes('Only image') || error?.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({ error: error.message });
-    }
-    console.error('[Analyze] failed:', error);
-    return res.status(500).json({ error: 'Failed to analyze annotation' });
+
+    const dispatched = await dispatchScoring(contribId);
+    const row = await query(`${CONTRIBUTION_SELECT} WHERE id = $1`, [contribId]);
+    return res.status(201).json({ success: true, queued: dispatched.ok, contribution: row.rows[0] });
+  } catch (error) {
+    console.error('[upload] failed:', error);
+    return res.status(500).json({ error: 'Failed to save your upload' });
   }
+});
+
+/** GET /api/contributions/:id/image  — the uploader's own photo. */
+router.get('/:id/image', requireWalletAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const r = await query(
+    `SELECT i.mime_type, i.bytes FROM contribution_images i JOIN contributions c ON c.id = i.contribution_id
+      WHERE c.id = $1 AND c.wallet_address = $2`,
+    [req.params.id, req.user!.walletAddress],
+  );
+  if (r.rowCount === 0) return res.status(404).json({ error: 'Not found' });
+  res.setHeader('Content-Type', r.rows[0].mime_type);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  return res.send(r.rows[0].bytes);
 });
 
 // GET /api/contributions/stats
@@ -267,8 +151,8 @@ router.get('/stats', async (_req: Request, res: Response) => {
     const statsResult = await query(`
       SELECT
         COUNT(*)::int as "totalContributions",
-        COALESCE(SUM(tokens_earned), 0)::int as "totalTokensDistributed",
-        COUNT(CASE WHEN status = 'X402 Settled' THEN 1 END)::int as "totalSettled",
+        COALESCE(SUM(reward_base_units) FILTER (WHERE status = 'Paid'), 0)::text as "totalPaidBaseUnits",
+        COUNT(*) FILTER (WHERE status = 'Paid')::int as "totalPaid",
         COUNT(DISTINCT wallet_address)::int as "uniqueContributors"
       FROM contributions;
     `);

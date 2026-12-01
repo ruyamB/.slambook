@@ -1,8 +1,39 @@
 import { Request, Response, NextFunction } from 'express';
 import algosdk from 'algosdk';
+import crypto from 'crypto';
 import { query } from '../db/index';
 
 const NONCE_TTL_MS = 10 * 60 * 1000;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_PREFIX = 'sb1.';
+
+function sessionKey(): Buffer {
+  const secret = process.env.SESSION_SECRET || process.env.DATABASE_URL || '';
+  return crypto.createHash('sha256').update(`slambook-session:${secret}`).digest();
+}
+
+/** A wallet session token, minted once from a signed challenge so later requests need no new signature. */
+export function issueSessionToken(walletAddress: string): { token: string; expiresAt: number } {
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ a: walletAddress, exp: expiresAt })).toString('base64url');
+  const sig = crypto.createHmac('sha256', sessionKey()).update(payload).digest('base64url');
+  return { token: `${SESSION_PREFIX}${payload}.${sig}`, expiresAt };
+}
+
+function verifySessionToken(token: string): string | null {
+  const [payload, sig] = token.slice(SESSION_PREFIX.length).split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', sessionKey()).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+    return typeof decoded.a === 'string' && typeof decoded.exp === 'number' && decoded.exp > Date.now() ? decoded.a : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -56,6 +87,13 @@ export async function requireWalletAuth(
     }
 
     const token = authHeader.slice('Bearer '.length).trim();
+
+    if (token.startsWith(SESSION_PREFIX)) {
+      const sessionWallet = verifySessionToken(token);
+      if (!sessionWallet) return res.status(401).json({ error: 'Session expired. Sign in again.' });
+      req.user = { walletAddress: sessionWallet, authMethod: 'algorand_ed25519' };
+      return next();
+    }
     const payload = decodeChallengeToken(token);
 
     if (!payload) {

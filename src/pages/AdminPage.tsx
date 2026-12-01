@@ -1,330 +1,446 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Lock, LogOut, RefreshCw, ShieldCheck, FileText, CheckCircle2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ArrowUpRight, ChevronDown, LogOut, Minus, Plus, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { Rpg, useToast } from '../components/ui';
+import { DreamIn, Eye, Sparkle } from '../components/dream';
+import { ALGORAND, formatUsdc, shortAddress } from '../config/algorand';
+import { DIMENSION_LABELS, type ContributionStatus, type ContributionType, type Dimension, type DimensionScores } from '../types/slambook';
 
-interface AdminContribution {
+const TOKEN_KEY = 'slambook_admin_token';
+const TYPE_LABEL: Record<ContributionType, string> = { pages: 'Whole page', marginalia: 'Margin notes', memory: 'Inscription' };
+
+interface AdminRow {
   id: string;
   walletAddress: string;
   title: string;
   author: string;
-  type: 'pages' | 'marginalia' | 'memory';
-  annotation: string;
-  rarityScore: number;
-  status: string;
-  tokensEarned: number;
+  type: ContributionType;
+  status: ContributionStatus;
+  aiScore: number | null;
+  finalScore: number | null;
+  aiScoring: {
+    model?: string;
+    transcript?: string;
+    description?: string;
+    dimensions?: DimensionScores;
+    flags?: string[];
+    duplicateOf?: string | null;
+  } | null;
+  scoringError: string | null;
+  rewardBaseUnits: string | null;
+  payoutTxId: string | null;
+  payoutError: string | null;
+  rejectReason: string | null;
   submittedAt: string;
 }
+interface AdminData {
+  contributions: AdminRow[];
+  counts: Partial<Record<ContributionStatus, number>>;
+  reward: { usdcPerPoint: number; multipliers: Record<ContributionType, number> };
+  treasury: { address: string; network: string } | null;
+}
 
-const STATUS_STYLES: Record<string, string> = {
-  Pending: 'text-amber-500 border-amber-500/30 bg-amber-500/5',
-  Validated: 'text-foreground border-border bg-muted',
-  'Term Sheet Issued': 'text-blue-400 border-blue-400/30 bg-blue-400/5',
-  Approved: 'text-emerald-500 border-emerald-500/30 bg-emerald-500/5',
-  'X402 Settled': 'text-primary border-primary/30 bg-primary/5',
+const TABS: { status: ContributionStatus; label: string }[] = [
+  { status: 'In Review', label: 'To review' },
+  { status: 'Scoring', label: 'Scoring' },
+  { status: 'PayoutFailed', label: 'Payout failed' },
+  { status: 'Paid', label: 'Paid' },
+  { status: 'Rejected', label: 'Rejected' },
+];
+
+const FLAG_TEXT: Record<string, string> = {
+  no_handwriting: 'No handwriting found',
+  printed_only: 'Printed text only',
+  possible_duplicate: 'Looks like a duplicate',
+  low_confidence: 'AI unsure',
 };
 
-/** Parses a JSON response safely, falling back to a descriptive network error. */
-async function safeJson(res: Response): Promise<any> {
-  const text = await res.text();
-  if (!text) {
-    throw new Error(
-      res.status === 504 || res.status === 500
-        ? 'Backend unreachable. Is the API server running? (npm run server)'
-        : `Request failed (${res.status})`
-    );
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(`Unexpected response from server (${res.status})`);
-  }
+function useAdminApi(token: string | null, onExpired: () => void) {
+  return useCallback(
+    async (path: string, init?: RequestInit) => {
+      const res = await fetch(`/api/admin${path}`, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) },
+      });
+      if (res.status === 401) onExpired();
+      const body = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+      return { ok: res.ok, status: res.status, body };
+    },
+    [token, onExpired],
+  );
 }
 
 export default function AdminPage() {
-  const [token, setToken] = useState<string | null>(() => sessionStorage.getItem('slambook_admin_token'));
-  const [password, setPassword] = useState('');
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
-
-  const [contributions, setContributions] = useState<AdminContribution[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [scores, setScores] = useState<Record<string, number>>({});
-
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, []);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!password) return;
-    setIsLoggingIn(true);
-    setLoginError(null);
-    try {
-      const res = await fetch('/api/admin/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await safeJson(res);
-      if (!res.ok || !data?.token) {
-        throw new Error(data?.error || 'Login failed.');
-      }
-      sessionStorage.setItem('slambook_admin_token', data.token);
-      setToken(data.token);
-      setPassword('');
-    } catch (err: any) {
-      setLoginError(err?.message || 'Login failed.');
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const logout = () => {
-    sessionStorage.removeItem('slambook_admin_token');
+  const [token, setToken] = useState<string | null>(() => sessionStorage.getItem(TOKEN_KEY));
+  const signOut = useCallback(() => {
+    sessionStorage.removeItem(TOKEN_KEY);
     setToken(null);
-    setContributions([]);
-  };
-
-  const loadContributions = useCallback(async (authToken: string) => {
-    setIsLoading(true);
-    try {
-      const res = await fetch('/api/admin/contributions', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (res.status === 401) {
-        logout();
-        return;
-      }
-      const data = await res.json();
-      if (data?.success) setContributions(data.contributions);
-    } catch {
-      // keep stale list on network error
-    } finally {
-      setIsLoading(false);
-    }
   }, []);
+  if (!token) return <AdminLogin onToken={(t) => { sessionStorage.setItem(TOKEN_KEY, t); setToken(t); }} />;
+  return <ReviewDesk token={token} onSignOut={signOut} />;
+}
+
+function AdminLogin({ onToken }: { onToken: (t: string) => void }) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="grid min-h-[70vh] place-items-center px-4">
+      <form
+        className="cloudpane w-full max-w-md p-7"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setError(null);
+          const res = await fetch('/api/admin/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+          const data = await res.json().catch(() => ({}));
+          setBusy(false);
+          if (res.ok && data.token) onToken(data.token);
+          else setError(data.error || 'Wrong password');
+        }}
+      >
+        <h1 className="pixel text-6xl">review desk</h1>
+        <p className="whisper text-2xl text-ink-soft">only the keeper may enter.</p>
+        <input
+          type="password"
+          autoFocus
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="Admin password"
+          className="field mt-6"
+        />
+        {error && <p className="mt-2 text-sm font-bold text-dream-deep">{error}</p>}
+        <Rpg tone="dream" className="mt-4 w-full justify-center" busy={busy} disabled={!password}>Open the desk</Rpg>
+      </form>
+    </div>
+  );
+}
+
+function ReviewDesk({ token, onSignOut }: { token: string; onSignOut: () => void }) {
+  const api = useAdminApi(token, onSignOut);
+  const toast = useToast();
+  const [data, setData] = useState<AdminData | null>(null);
+  const [tab, setTab] = useState<ContributionStatus>('In Review');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const r = await api('/contributions');
+    if (r.ok) setData(r.body as AdminData);
+  }, [api]);
 
   useEffect(() => {
-    if (token) loadContributions(token);
-  }, [token, loadContributions]);
+    void load();
+    const t = setInterval(() => void load(), 10_000);
+    return () => clearInterval(t);
+  }, [load]);
 
-  useEffect(() => {
-    if (!token) return;
-    // Auto-poll so newly submitted contributions appear without manual refresh
-    const interval = setInterval(() => {
-      if (!busyId) loadContributions(token);
-    }, 10000);
-    return () => clearInterval(interval);
-  }, [token, busyId, loadContributions]);
+  const rows = useMemo(() => (data?.contributions ?? []).filter((c) => c.status === tab || (tab === 'Paid' && (c.status === 'Paying' || c.status === 'Approved'))), [data, tab]);
+  const selected = rows.find((r) => r.id === selectedId) ?? rows[0] ?? null;
 
-  const runAction = async (id: string, action: 'score' | 'term-sheet' | 'approve', body?: object) => {
-    if (!token) return;
-    setBusyId(id);
-    setActionError(null);
-    try {
-      const res = await fetch(`/api/admin/contributions/${id}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body ?? {}),
-      });
-      const data = await safeJson(res);
-      if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Action '${action}' failed.`);
-      }
-      await loadContributions(token);
-    } catch (err: any) {
-      setActionError(err?.message || `Action '${action}' failed.`);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  /* ── Login gate ─────────────────────────────────────────────── */
-  if (!token) {
-    return (
-      <section className="max-w-md mx-auto px-6 py-24">
-        <div className="border border-border rounded-sm bg-card p-8 space-y-6">
-          <div className="flex items-center gap-3">
-            <Lock className="w-5 h-5 text-primary" />
-            <h1 className="t-serif text-xl text-foreground">Slambook Admin</h1>
-          </div>
-          <p className="t-mono text-[11px] text-muted-foreground">
-            Restricted review console. Sign in with the administrator password.
-          </p>
-          <form onSubmit={handleLogin} className="space-y-4">
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Admin password"
-              autoFocus
-              className="w-full px-3 py-2 rounded-sm bg-background border border-border text-[13px] text-foreground focus:outline-none focus:border-primary transition-colors"
-            />
-            {loginError && <p className="t-mono text-[11px] text-red-500">{loginError}</p>}
-            <button
-              type="submit"
-              disabled={isLoggingIn || !password}
-              className="w-full t-mono text-[11px] uppercase tracking-wide py-2.5 rounded-sm bg-primary text-primary-foreground font-semibold hover:bg-primary/90 transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isLoggingIn ? 'Signing in…' : 'Sign In'}
-            </button>
-          </form>
-          <Link to="/" className="t-mono text-[10px] text-muted-foreground hover:text-foreground transition-colors block text-center">
-            &larr; Back to Slambook
-          </Link>
-        </div>
-      </section>
-    );
-  }
-
-  /* ── Review console ─────────────────────────────────────────── */
-  const pendingCount = contributions.filter((c) => c.status === 'Pending').length;
+  const move = useCallback(
+    (dir: 1 | -1) => {
+      if (!rows.length) return;
+      const i = Math.max(0, rows.findIndex((r) => r.id === selected?.id));
+      setSelectedId(rows[(i + dir + rows.length) % rows.length].id);
+    },
+    [rows, selected],
+  );
 
   return (
-    <section className="max-w-7xl mx-auto px-6 py-12">
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-        <div>
-          <h1 className="t-serif text-2xl text-foreground flex items-center gap-3">
-            <ShieldCheck className="w-5 h-5 text-primary" />
-            Contribution Review Queue
-          </h1>
-          <p className="t-mono text-[11px] text-muted-foreground mt-1">
-            {contributions.length} total &middot; {pendingCount} awaiting review
-          </p>
+    <div className="mx-auto max-w-[90rem] px-4 pt-8 pb-16 sm:px-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <DreamIn>
+          <h1 className="pixel text-[clamp(2.8rem,6vw,5rem)]">review desk</h1>
+          <p className="whisper text-2xl text-ink-soft">pages waiting to be remembered</p>
+        </DreamIn>
+        <div className="flex items-center gap-4 pb-1">
+          {data?.treasury ? (
+            <a className="label flex items-center gap-1 text-xs hover:underline" href={ALGORAND.explorerAccountUrl(data.treasury.address)} target="_blank" rel="noreferrer">
+              Treasury {shortAddress(data.treasury.address)} <ArrowUpRight className="size-4" strokeWidth={3} />
+            </a>
+          ) : (
+            <span className="label rounded-md bg-peach px-2 py-1 text-xs">No treasury set: payouts will fail</span>
+          )}
+          <button onClick={() => void load()} className="label flex items-center gap-1 text-xs hover:underline"><RefreshCw className="size-4" strokeWidth={3} /> Refresh</button>
+          <button onClick={onSignOut} className="label flex items-center gap-1 text-xs hover:underline"><LogOut className="size-4" strokeWidth={3} /> Sign out</button>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => token && loadContributions(token)}
-            disabled={isLoading}
-            className="t-mono text-[10px] uppercase tracking-wide px-3 py-2 rounded-sm border border-border text-muted-foreground hover:text-foreground hover:border-primary transition-colors cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
-          >
-            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-          <button
-            onClick={logout}
-            className="t-mono text-[10px] uppercase tracking-wide px-3 py-2 rounded-sm border border-border text-muted-foreground hover:text-red-500 hover:border-red-500/40 transition-colors cursor-pointer flex items-center gap-1.5"
-          >
-            <LogOut className="w-3 h-3" />
-            Sign Out
-          </button>
-        </div>
-      </div>
+      </header>
 
-      {actionError && (
-        <div className="mb-6 border border-red-500/30 bg-red-500/5 rounded-sm px-4 py-3">
-          <p className="t-mono text-[11px] text-red-500">{actionError}</p>
-        </div>
-      )}
+      <nav className="mt-6 flex flex-wrap gap-2" aria-label="Queues">
+        {TABS.map((t) => {
+          const n = (data?.counts[t.status] ?? 0) + (t.status === 'Paid' ? (data?.counts.Paying ?? 0) + (data?.counts.Approved ?? 0) : 0);
+          const on = tab === t.status;
+          return (
+            <button
+              key={t.status}
+              onClick={() => { setTab(t.status); setSelectedId(null); }}
+              aria-pressed={on}
+              className={`group relative flex items-center gap-2 rounded-[10px] border-[3px] px-3.5 py-2 transition-colors ${on ? 'border-ink bg-cloud shadow-[inset_0_0_0_2px_#fbfbff,inset_0_0_0_4px_rgb(42_39_102/0.14)]' : 'border-transparent bg-cloud/50 hover:bg-cloud/80'}`}
+            >
+              <span className={`h-3 w-2.5 bg-ink [clip-path:polygon(0_0,100%_50%,0_100%)] ${on ? 'animate-blink' : 'opacity-0 group-hover:opacity-60'}`} aria-hidden />
+              <span className="label relative text-xs">{t.label}</span>
+              <span className={`label num relative rounded-full px-1.5 text-[0.7rem] ${on ? 'bg-ink text-cloud' : 'bg-ink/80 text-cloud'}`}>{n}</span>
+            </button>
+          );
+        })}
+      </nav>
 
-      {isLoading && contributions.length === 0 ? (
-        <p className="t-mono text-[11px] text-muted-foreground">Loading queue…</p>
-      ) : contributions.length === 0 ? (
-        <div className="border border-border rounded-sm bg-card p-10 text-center">
-          <p className="t-serif text-muted-foreground">No contributions submitted yet.</p>
+      {!data ? (
+        <div className="cloudpane mt-6 h-96 animate-pulse" />
+      ) : rows.length === 0 ? (
+        <div className="cloudpane mt-6 grid min-h-72 place-items-center">
+          <p className="pixel text-4xl text-ink-soft">{tab === 'In Review' ? 'queue clear. sweet dreams.' : 'nothing here.'}</p>
         </div>
       ) : (
-        <div className="space-y-4">
-          {contributions.map((c) => {
-            const isBusy = busyId === c.id;
-            return (
-              <div key={c.id} className="border border-border rounded-sm bg-card p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="flex items-baseline gap-2 mb-1">
-                      <span className="t-mono text-[10px] text-muted-foreground">{c.id}</span>
-                      <span className="t-mono text-[10px] text-primary font-semibold uppercase">{c.type}</span>
-                      <span
-                        className={`t-mono text-[10px] px-2 py-0.5 rounded-sm border ${STATUS_STYLES[c.status] || 'text-muted-foreground border-border'}`}
-                      >
-                        {c.status}
-                      </span>
-                    </div>
-                    <h3 className="t-serif text-[15px] font-medium text-foreground">{c.title}</h3>
-                    <p className="t-mono text-[11px] text-muted-foreground">{c.author}</p>
-                    <p className="t-mono text-[10px] text-muted-foreground mt-1 truncate" title={c.walletAddress}>
-                      {c.walletAddress.slice(0, 10)}…{c.walletAddress.slice(-6)} &middot;{' '}
-                      {new Date(c.submittedAt).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="t-mono text-[10px] text-muted-foreground">Score</p>
-                    <p className="t-mono text-[15px] text-foreground font-semibold">{c.rarityScore}/100</p>
-                    <p className="t-mono text-[10px] text-primary mt-1">{c.tokensEarned} tokens</p>
-                  </div>
-                </div>
-
-                {c.annotation && (
-                  <p className="t-hand text-[15px] text-foreground/70 border-l-2 border-border pl-3">
-                    &ldquo;{c.annotation}&rdquo;
-                  </p>
-                )}
-
-                {/* Pipeline actions */}
-                <div className="flex flex-wrap items-end gap-3 pt-1 border-t border-border/50 pt-3">
-                  {c.status === 'Pending' && (
-                    <>
-                      <div>
-                        <label className="t-mono text-[9px] uppercase text-muted-foreground block mb-1">
-                          Memory score (0–100)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          value={scores[c.id] ?? ''}
-                          onChange={(e) =>
-                            setScores((prev) => ({ ...prev, [c.id]: Number(e.target.value) }))
-                          }
-                          placeholder="e.g. 82"
-                          className="w-28 px-2 py-1.5 rounded-sm bg-background border border-border t-mono text-[12px] text-foreground focus:outline-none focus:border-primary transition-colors"
-                        />
-                      </div>
-                      <button
-                        onClick={() => runAction(c.id, 'score', { rarityScore: scores[c.id] })}
-                        disabled={isBusy || scores[c.id] === undefined || scores[c.id] === null}
-                        className="t-mono text-[10px] uppercase tracking-wide px-3 py-2 rounded-sm border border-primary/40 bg-primary/5 text-primary hover:bg-primary/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                      >
-                        {isBusy ? 'Working…' : 'Verify & Score'}
-                      </button>
-                    </>
-                  )}
-                  {c.status === 'Validated' && (
-                    <button
-                      onClick={() => runAction(c.id, 'term-sheet')}
-                      disabled={isBusy}
-                      className="t-mono text-[10px] uppercase tracking-wide px-3 py-2 rounded-sm border border-blue-400/40 bg-blue-400/5 text-blue-400 hover:bg-blue-400/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <FileText className="w-3 h-3" />
-                      {isBusy ? 'Releasing…' : 'Release Term Sheet'}
-                    </button>
-                  )}
-                  {c.status === 'Term Sheet Issued' && (
-                    <button
-                      onClick={() => runAction(c.id, 'approve')}
-                      disabled={isBusy}
-                      className="t-mono text-[10px] uppercase tracking-wide px-3 py-2 rounded-sm border border-emerald-500/40 bg-emerald-500/5 text-emerald-500 hover:bg-emerald-500/15 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-3 h-3" />
-                      {isBusy ? 'Confirming…' : 'Confirm Approval'}
-                    </button>
-                  )}
-                  {c.status === 'Approved' && (
-                    <p className="t-mono text-[10px] text-muted-foreground">
-                      Approved — contributor can claim via X402 settlement.
-                    </p>
-                  )}
-                  {c.status === 'X402 Settled' && (
-                    <p className="t-mono text-[10px] text-primary">Settled on-chain.</p>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+        <div className="mt-5 grid gap-5 lg:grid-cols-[17rem_1fr]">
+          <ol className="grid max-h-[75vh] content-start gap-2 overflow-y-auto p-1">
+            {rows.map((r) => {
+              const on = r.id === selected?.id;
+              return (
+                <li key={r.id}>
+                  <button
+                    onClick={() => setSelectedId(r.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-colors ${on ? 'bg-ink text-cloud' : 'bg-cloud/80 hover:bg-cloud'}`}
+                  >
+                    <span className="min-w-0">
+                      <span className="title block truncate text-base">{r.title}</span>
+                      <span className="text-sm opacity-75">{TYPE_LABEL[r.type]} · {shortAddress(r.walletAddress)}</span>
+                    </span>
+                    <span className="pixel num text-3xl">{r.finalScore ?? r.aiScore ?? '–'}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          {selected && (
+            <Review key={selected.id} row={selected} data={data} api={api} onDone={async (msg, tone) => { toast(msg, tone); await load(); move(1); }} onMove={move} />
+          )}
         </div>
       )}
-    </section>
+    </div>
+  );
+}
+
+type Api = ReturnType<typeof useAdminApi>;
+
+function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: AdminData; api: Api; onDone: (msg: string, tone?: 'ink' | 'alert') => Promise<void>; onMove: (d: 1 | -1) => void }) {
+  const [score, setScore] = useState<number>(row.finalScore ?? row.aiScore ?? 50);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const [img, setImg] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(false);
+  const reasonRef = useRef<HTMLInputElement>(null);
+  const reviewable = row.status === 'In Review';
+
+  const perPoint = data.reward.usdcPerPoint;
+  const multiplier = data.reward.multipliers[row.type] ?? 1;
+  const pays = Math.floor(score * Math.round(perPoint * 1e6) * Math.round(multiplier * 1e4) / 1e4);
+
+  useEffect(() => {
+    let url: string | null = null;
+    fetch(`/api/admin/contributions/${encodeURIComponent(row.id)}/image`, { headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN_KEY)}` } })
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => { if (b) { url = URL.createObjectURL(b); setImg(url); } });
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [row.id, api]);
+
+  const act = useCallback(
+    async (kind: 'approve' | 'reject' | 'rescore' | 'retry') => {
+      setBusy(kind);
+      const path = kind === 'retry' ? 'retry-payout' : kind;
+      const body = kind === 'approve' ? { finalScore: score } : kind === 'reject' ? { reason: reason.trim() } : undefined;
+      const r = await api(`/contributions/${row.id}/${path}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+      setBusy(null);
+      const b = r.body as { error?: string; amountBaseUnits?: string; paid?: boolean } | null;
+      if (kind === 'approve' || kind === 'retry') {
+        if (r.ok) await onDone(`Paid ${formatUsdc(b?.amountBaseUnits)} USDC via x402`);
+        else await onDone(`Payout failed: ${b?.error ?? r.status}`, 'alert');
+      } else if (kind === 'reject') {
+        await onDone(r.ok ? 'Rejected' : b?.error ?? 'Could not reject', r.ok ? 'ink' : 'alert');
+      } else {
+        await onDone(r.ok ? 'Sent back to the scorer' : b?.error ?? 'Scorer unreachable', r.ok ? 'ink' : 'alert');
+      }
+    },
+    [api, row.id, score, reason, onDone],
+  );
+
+  // Keyboard: A approve · R reject · ↑/↓ score · ←/→ next item
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || busy) return;
+      if (e.key === 'ArrowRight') onMove(1);
+      else if (e.key === 'ArrowLeft') onMove(-1);
+      if (!reviewable) return;
+      if (e.key === 'a' || e.key === 'A') void act('approve');
+      else if (e.key === 'r' || e.key === 'R') { e.preventDefault(); setRejecting(true); setTimeout(() => reasonRef.current?.focus(), 0); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); setScore((s) => Math.min(100, s + (e.shiftKey ? 5 : 1))); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); setScore((s) => Math.max(0, s - (e.shiftKey ? 5 : 1))); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [act, busy, onMove, reviewable]);
+
+  const dims = row.aiScoring?.dimensions ?? {};
+  const flags = row.aiScoring?.flags ?? [];
+  const delta = row.aiScore === null ? 0 : score - row.aiScore;
+
+  return (
+    <motion.article initial={{ x: 16 }} animate={{ x: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }} className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_25rem]">
+      {/* The page itself, sized to its content and kept in view while reviewing */}
+      <div className="memory relative self-start xl:sticky xl:top-24">
+        <div className="relative overflow-hidden rounded-[3px] bg-haze">
+          {img ? (
+            <motion.img
+              src={img}
+              alt={`Upload ${row.title}`}
+              onClick={() => setZoom((z) => !z)}
+              animate={{ scale: zoom ? 2 : 1 }}
+              transition={{ type: 'spring', stiffness: 200, damping: 28 }}
+              className={`mx-auto max-h-[72vh] w-auto object-contain ${zoom ? 'cursor-zoom-out' : 'cursor-zoom-in'}`}
+            />
+          ) : (
+            <div className="grid min-h-[22rem] place-items-center"><Eye className="w-16" /></div>
+          )}
+          <button onClick={() => setZoom((z) => !z)} className="label absolute top-3 right-3 flex items-center gap-1 rounded-full bg-cloud/90 px-2.5 py-1 text-[0.7rem] shadow">
+            {zoom ? <ZoomOut className="size-3.5" strokeWidth={2.5} /> : <ZoomIn className="size-3.5" strokeWidth={2.5} />} {zoom ? 'fit' : 'zoom'}
+          </button>
+        </div>
+        <p className="whisper mt-2 px-1 text-lg text-ink-soft">{row.author}</p>
+      </div>
+
+      {/* The verdict column */}
+      <div className="flex flex-col gap-4">
+        <div className="cloudpane p-5">
+          <h2 className="title text-3xl">{row.title}</h2>
+          <p className="label mt-1 text-[0.68rem] text-ink-soft">{TYPE_LABEL[row.type]} · ×{multiplier} · {shortAddress(row.walletAddress)}</p>
+        </div>
+
+        {reviewable ? (
+          <div className="cloudpane p-5">
+            <div className="flex items-end justify-between">
+              <p className="label text-xs">final score <span className="text-ink-soft">(ai said {row.aiScore ?? '–'})</span></p>
+              {delta !== 0 && <span className="label num rounded-full bg-ink px-2 py-0.5 text-[0.7rem] text-cloud">{delta > 0 ? '+' : ''}{delta}</span>}
+            </div>
+            {flags.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {flags.map((f) => (
+                  <span key={f} className="label inline-flex items-center gap-1 rounded-full bg-peach px-2 py-0.5 text-[0.68rem]"><Sparkle className="size-3" twinkle={false} />{FLAG_TEXT[f] ?? f}</span>
+                ))}
+              </div>
+            )}
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="flex gap-1">
+                <Step onClick={() => setScore((s) => Math.max(0, s - 5))} label="−5"><Minus className="size-3.5" strokeWidth={3} />5</Step>
+                <Step onClick={() => setScore((s) => Math.max(0, s - 1))} label="−1"><Minus className="size-3.5" strokeWidth={3} />1</Step>
+              </div>
+              <AnimatePresence mode="popLayout" initial={false}>
+                <motion.span key={score} initial={{ y: -12, filter: 'blur(6px)' }} animate={{ y: 0, filter: 'blur(0px)' }} exit={{ y: 12, opacity: 0, filter: 'blur(6px)' }} transition={{ duration: 0.18 }} className="pixel num text-7xl">
+                  {score}
+                </motion.span>
+              </AnimatePresence>
+              <div className="flex gap-1">
+                <Step onClick={() => setScore((s) => Math.min(100, s + 1))} label="+1"><Plus className="size-3.5" strokeWidth={3} />1</Step>
+                <Step onClick={() => setScore((s) => Math.min(100, s + 5))} label="+5"><Plus className="size-3.5" strokeWidth={3} />5</Step>
+              </div>
+            </div>
+            <input type="range" min={0} max={100} value={score} onChange={(e) => setScore(Number(e.target.value))} aria-label="Final score" className="mt-3 w-full accent-[var(--color-dream)]" />
+            <p className="pixel num mt-3 rounded-xl bg-haze px-3 py-2 text-3xl">pays {formatUsdc(pays)}<span className="label ml-1 text-[0.55em] tracking-wider">USDC</span></p>
+
+            <Rpg tone="dream" className="mt-3 w-full justify-center py-4 text-2xl" busy={busy === 'approve'} disabled={!!busy} onClick={() => act('approve')}>
+              Approve &amp; pay
+            </Rpg>
+            <AnimatePresence initial={false}>
+              {rejecting ? (
+                <motion.form key="rj" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="mt-2 grid gap-2 overflow-hidden p-1" onSubmit={(e) => { e.preventDefault(); if (reason.trim()) void act('reject'); }}>
+                  <input ref={reasonRef} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why? The uploader sees this." maxLength={500} className="field" />
+                  <div className="flex gap-2">
+                    <Rpg className="flex-1 justify-center" disabled={!reason.trim() || !!busy} busy={busy === 'reject'}>Reject</Rpg>
+                    <button type="button" onClick={() => setRejecting(false)} className="label px-3 text-xs hover:underline">cancel</button>
+                  </div>
+                </motion.form>
+              ) : (
+                <div className="mt-2 flex gap-2">
+                  <Rpg tone="quiet" className="flex-1 justify-center" disabled={!!busy} onClick={() => setRejecting(true)}>Reject</Rpg>
+                  <Rpg tone="quiet" className="flex-1 justify-center" disabled={!!busy} busy={busy === 'rescore'} onClick={() => act('rescore')}>Re-score</Rpg>
+                </div>
+              )}
+            </AnimatePresence>
+            <p className="mt-3 text-sm text-ink-soft"><kbd className="label">A</kbd> approve · <kbd className="label">R</kbd> reject · <kbd className="label">↑↓</kbd> score (⇧ ±5) · <kbd className="label">←→</kbd> next</p>
+          </div>
+        ) : (
+          <StatusPanel row={row} busy={busy} onRetry={() => act('retry')} onRescore={() => act('rescore')} />
+        )}
+
+        <Dimensions dims={dims} />
+
+        {row.aiScoring?.transcript && (
+          <details className="cloudpane p-5" open>
+            <summary className="label flex cursor-pointer items-center gap-2 text-xs"><ChevronDown className="size-4 transition-transform [details:not([open])_&]:-rotate-90" strokeWidth={2.5} />what the eye read</summary>
+            <p className="whisper mt-2 max-w-[65ch] text-xl leading-relaxed whitespace-pre-wrap [text-shadow:none]">{row.aiScoring.transcript}</p>
+            {row.aiScoring.description && <p className="mt-2 max-w-[65ch] text-sm text-ink-soft">{row.aiScoring.description}</p>}
+          </details>
+        )}
+      </div>
+    </motion.article>
+  );
+}
+
+function Step({ children, onClick, label }: { children: React.ReactNode; onClick: () => void; label: string }) {
+  return (
+    <button type="button" aria-label={`${label} points`} onClick={onClick} className="label flex h-9 items-center gap-0.5 rounded-lg border-2 border-ink/50 bg-cloud px-2 text-xs transition hover:border-ink hover:bg-ink hover:text-cloud active:scale-95">
+      {children}
+    </button>
+  );
+}
+
+function StatusPanel({ row, busy, onRetry, onRescore }: { row: AdminRow; busy: string | null; onRetry: () => void; onRescore: () => void }) {
+  return (
+    <div className="cloudpane p-5">
+      <p className="label text-xs text-ink-soft">status</p>
+      <p className="pixel text-4xl">{row.status === 'PayoutFailed' ? 'payout failed' : row.status.toLowerCase()}</p>
+      {row.status === 'Paid' && row.payoutTxId && (
+        <a href={ALGORAND.explorerTxUrl(row.payoutTxId)} target="_blank" rel="noreferrer" className="label mt-2 flex items-center gap-1 text-xs hover:underline">
+          {formatUsdc(row.rewardBaseUnits)} USDC · receipt <ArrowUpRight className="size-4" strokeWidth={2.5} />
+        </a>
+      )}
+      {row.status === 'PayoutFailed' && (
+        <>
+          <p className="mt-2 text-sm break-words">{row.payoutError}</p>
+          <Rpg tone="dream" className="mt-3 w-full justify-center" busy={busy === 'retry'} onClick={onRetry}>Retry payout</Rpg>
+        </>
+      )}
+      {row.status === 'Scoring' && (
+        <>
+          <p className="mt-2 text-sm">{row.scoringError ?? 'Waiting for the scorer.'}</p>
+          <Rpg className="mt-3 w-full justify-center" busy={busy === 'rescore'} onClick={onRescore}>Send to scorer again</Rpg>
+        </>
+      )}
+      {row.status === 'Rejected' && <p className="mt-2 text-sm">{row.rejectReason}</p>}
+    </div>
+  );
+}
+
+function Dimensions({ dims }: { dims: DimensionScores }) {
+  const entries = (Object.keys(DIMENSION_LABELS) as Dimension[]).map((k) => [k, dims[k]] as const);
+  if (!entries.some(([, v]) => v)) return null;
+  return (
+    <div className="cloudpane p-5">
+      <p className="label text-xs text-ink-soft">the eight marks</p>
+      <ul className="mt-3 grid gap-3">
+        {entries.map(([k, v], i) => (
+          <li key={k} title={v?.reason ?? ''}>
+            <div className="flex items-baseline justify-between">
+              <span className="text-sm font-bold">{DIMENSION_LABELS[k]}</span>
+              <span className="pixel num text-xl">{v?.score ?? '–'}</span>
+            </div>
+            <div className="mt-1 h-2 overflow-hidden rounded-full bg-haze">
+              <motion.div className="h-full rounded-full bg-ink" initial={{ width: 0 }} animate={{ width: `${(v?.score ?? 0) * 10}%` }} transition={{ duration: 0.9, delay: i * 0.05, ease: [0.22, 1, 0.36, 1] }} />
+            </div>
+            {v?.reason && <p className="mt-1 text-xs leading-snug text-ink-soft">{v.reason}</p>}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
