@@ -6,26 +6,13 @@ import protectedRouter from './routes/protected';
 import settlementsRouter from './routes/settlements';
 import usersRouter from './routes/users';
 import adminRouter from './routes/admin';
-import x402Router from './routes/x402';
+import internalRouter from './routes/internal';
 import { query } from './db/index';
-import algosdk from 'algosdk';
-import { paymentMiddleware, x402ResourceServer } from '@x402/express';
-import { ExactAvmScheme } from '@x402/avm/exact/server';
-import { HTTPFacilitatorClient } from '@x402/core/server';
-import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
+import { getTreasury } from './config/chain';
+import { mountRewardResource } from './x402/rewardResource';
+import { findPayableReward, recordSettlement } from './services/payout/index';
 
 dotenv.config();
-
-const ALGORAND_TESTNET = 'algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=';
-
-const facilitator = new HTTPFacilitatorClient({
-  url: process.env.FACILITATOR_URL || 'https://facilitator.goplausible.xyz',
-});
-
-const x402Server = new x402ResourceServer(facilitator).register(
-  ALGORAND_TESTNET,
-  new ExactAvmScheme(),
-);
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -34,7 +21,13 @@ const PORT = process.env.PORT || 3001;
 app.set('trust proxy', 1);
 
 // Middleware
-app.use(express.json());
+app.use(express.json({
+  limit: '1mb',
+  // Keep the raw bytes so signed webhooks (scorer callback) can be verified.
+  verify: (req, _res, buf) => {
+    (req as Request & { rawBody?: Buffer }).rawBody = buf;
+  },
+}));
 
 // Rate limiting
 const apiLimiter = rateLimit({
@@ -67,8 +60,8 @@ const adminAuthLimiter = rateLimit({
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Expose-Headers', 'X-PAYMENT-REQUIRED, X-PAYMENT-RESPONSE, payment-required, payment');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-wallet-address, X-PAYMENT, X-PAYMENT-REQUIRED, X-PAYMENT-RESPONSE, payment, payment-required');
+  res.setHeader('Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, PAYMENT-SIGNATURE');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -108,58 +101,18 @@ app.use('/api/contributions', contributionsRouter);
 app.use('/api/protected', protectedRouter);
 app.use('/api/settlements', settlementsRouter);
 app.use('/api/admin', adminRouter);
-app.use('/api/x402', x402Router);
+app.use('/api/internal', internalRouter);
 
-// ── Facilitator-backed X402 paywall (shows in https://facilitator.goplausible.xyz/dashboard/transactions)
-// Any tx here appears in the facilitator's history. Price is $0.01 USDC (asset 10458941, 6 decimals).
-// Discovery extension makes the resource auto-appear in /discovery/resources after first paid fetch.
-const facilitatorPayTo = (() => {
-  if (process.env.AVM_ADDRESS) return process.env.AVM_ADDRESS;
-  if (process.env.ESCROW_MNEMONIC) {
-    try {
-      return algosdk.mnemonicToSecretKey(process.env.ESCROW_MNEMONIC).addr.toString();
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-})();
-
-if (facilitatorPayTo) {
-  app.use(
-    paymentMiddleware(
-      {
-        'GET /api/paid/:id': {
-          accepts: [
-            {
-              scheme: 'exact',
-              network: ALGORAND_TESTNET,
-              price: '$0.01',
-              payTo: facilitatorPayTo,
-            },
-          ],
-          description: 'Slambook premium marginalia via GoPlausible facilitator',
-          extensions: {
-            ...declareDiscoveryExtension({
-              output: { example: { ok: true, premium: 'marginalia' } },
-            }),
-          },
-        },
-      },
-      x402Server,
-    ),
-  );
-
-  // The actual resource — only reached after facilitator verifies payment
-  app.get('/api/paid/:id', async (req, res) => {
-    const { id } = req.params;
-    const r = await query(
-      `SELECT id, title, author, type, annotation, rarity_score as "rarityScore", status, tokens_earned as "tokensEarned" FROM contributions WHERE id = $1`,
-      [id],
-    );
-    if (r.rowCount === 0) return res.status(404).json({ error: 'Contribution not found' });
-    res.json({ ok: true, premium: r.rows[0], facilitator: 'goplausible', network: ALGORAND_TESTNET });
+// ── x402 reward resource: the treasury pays contributors through a real x402 v2 exchange.
+const treasury = getTreasury();
+if (treasury) {
+  mountRewardResource(app, {
+    treasuryAddress: treasury.address,
+    findPayable: findPayableReward,
+    onSettled: recordSettlement,
   });
+} else {
+  console.warn('[x402] TREASURY_MNEMONIC is not set - approvals will fail to pay until it is configured.');
 }
 
 // Start server (skip when running as Vercel serverless function)

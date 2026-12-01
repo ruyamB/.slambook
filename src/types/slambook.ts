@@ -1,46 +1,72 @@
 export type AlgorandWalletType = 'pera' | 'defly' | 'lute' | 'injected';
-export type AlgorandNetworkType = 'mainnet' | 'testnet';
+export type ContributionType = 'pages' | 'marginalia' | 'memory';
+
+export type ContributionStatus =
+  | 'Scoring'
+  | 'In Review'
+  | 'Approved'
+  | 'Paying'
+  | 'Paid'
+  | 'Rejected'
+  | 'PayoutFailed';
+
+export const DIMENSION_LABELS = {
+  dialogue: 'Talks back to the text',
+  insight: 'Insight',
+  presence: 'Personal presence',
+  specificity: 'Specific detail',
+  temporalDepth: 'Age & layers',
+  visualCharacter: 'Visual character',
+  effort: 'Effort',
+  legibility: 'Legibility',
+} as const;
+export type Dimension = keyof typeof DIMENSION_LABELS;
+export type DimensionScores = Partial<Record<Dimension, { score: number | null; reason?: string | null }>>;
 
 export interface SlambookContribution {
   id: string;
   title: string;
   author: string;
-  type: 'pages' | 'marginalia' | 'memory';
+  type: ContributionType;
   annotation: string;
-  rarityScore: number;
-  status: 'Pending' | 'Validated' | 'Term Sheet Issued' | 'Approved' | 'X402 Settled';
-  tokensEarned: number;
+  status: ContributionStatus;
+  /** Final score once approved, otherwise the AI suggestion. */
+  score: number | null;
+  aiScore: number | null;
+  finalScore: number | null;
+  dimensions: DimensionScores | null;
+  rewardBaseUnits: string | null;
+  payoutTxId: string | null;
+  rejectReason: string | null;
   submittedAt: string;
-  /** True when the backend write failed and only the local copy exists */
-  pendingSync?: boolean;
-  settlementTxId?: string;
-  /** txId of the x402 facilitator-settled USDC payment (visible at facilitator.goplausible.xyz) */
-  settlementX402TxId?: string;
-  settlementAmountAlgo?: string;
+  updatedAt: string;
+}
+
+export interface UploadInput {
+  type: ContributionType;
+  file: File;
+  title?: string;
+  author?: string;
 }
 
 export interface WalletAuthContextType {
   ready: boolean;
-  authenticated: boolean;
   walletAddress: string | null;
-  walletType: AlgorandWalletType | null;
-  balance: string | null;
-  network: AlgorandNetworkType;
-  networkName: string;
-  isConnecting: boolean;
   activeWalletId: AlgorandWalletType | null;
-  connectWallet: (walletType?: AlgorandWalletType) => Promise<void>;
+  isConnecting: boolean;
+  /** ALGO balance, formatted. */
+  algoBalance: string | null;
+  /** USDC balance in atomic units, or null before the first read. */
+  usdcBaseUnits: string | null;
+  /** Whether the wallet can receive USDC rewards (asset opt-in done). */
+  usdcOptedIn: boolean | null;
+  connectWallet: (walletType: AlgorandWalletType) => Promise<boolean>;
   disconnect: () => Promise<void>;
-  switchNetwork: (network: AlgorandNetworkType) => void;
-  signAuthMessage: () => Promise<{ address: string; message: string; signature: string } | null>;
+  enableUsdc: () => Promise<boolean>;
   contributions: SlambookContribution[];
-  addContribution: (c: Omit<SlambookContribution, 'id' | 'submittedAt'>) => Promise<boolean>;
-  submitWithImage: (data: { title: string; author: string; type: 'pages' | 'marginalia' | 'memory'; imageFile: File }) => Promise<{ ok: boolean; scoring?: any; ocr?: any }>;
-  retryContribution: (id: string) => Promise<boolean>;
-  advanceContribution: (id: string, action: 'settle') => Promise<boolean>;
-  /** Signs + broadcasts a USDC opt-in with the connected wallet so x402 rewards can settle. Resolves false on failure. */
-  enableUsdcRewards: () => Promise<boolean>;
+  refreshContributions: () => Promise<void>;
+  uploadPage: (input: UploadInput) => Promise<SlambookContribution | null>;
+  fetchImage: (id: string) => Promise<string | null>;
   authError: string | null;
   clearError: () => void;
-  refreshBalance: () => Promise<void>;
 }

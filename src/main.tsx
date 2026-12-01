@@ -39,39 +39,16 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{
-          minHeight: '100vh',
-          backgroundColor: '#e8e0d0',
-          color: '#4a3f35',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '24px',
-          fontFamily: 'serif',
-          textAlign: 'center',
-        }}>
-          <h1 style={{ fontSize: '24px', marginBottom: '12px' }}>Slambook &middot; Runtime Notice</h1>
-          <p style={{ maxWidth: '480px', marginBottom: '16px', fontSize: '14px', color: '#7d6b56' }}>
-            {this.state.error?.message || 'An unexpected rendering state occurred.'}
-          </p>
-          <button
-            onClick={() => {
-              localStorage.clear();
-              window.location.href = '/';
-            }}
-            style={{
-              padding: '10px 20px',
-              backgroundColor: '#a67c52',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              fontWeight: 600,
-            }}
-          >
-            Reload Slambook
-          </button>
+        <div className="grid min-h-dvh place-items-center bg-[linear-gradient(180deg,#9fc2ec,#d4cdf4)] p-6 text-center text-ink">
+          <div>
+            <p className="pixel text-7xl">something broke</p>
+            <p className="whisper mt-2 text-2xl text-ink-soft">the dream slipped.</p>
+            <p className="mx-auto mt-4 max-w-md text-base">{this.state.error?.message || 'Something broke while drawing the page.'}</p>
+            <button onClick={() => { window.location.href = '/'; }} className="rpg rpg-dream mt-6 text-xl">
+              <span className="cursor" aria-hidden />
+              <span>Wake up again</span>
+            </button>
+          </div>
         </div>
       );
     }

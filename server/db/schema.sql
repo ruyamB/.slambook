@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS contributions (
   type VARCHAR(20) NOT NULL CHECK (type IN ('pages', 'marginalia', 'memory')),
   annotation TEXT NOT NULL,
   rarity_score INT NOT NULL CHECK (rarity_score BETWEEN 0 AND 100),
-  status VARCHAR(30) NOT NULL DEFAULT 'Validated' CHECK (status IN ('Pending', 'Validated', 'Term Sheet Issued', 'Approved', 'X402 Settled')),
+  status VARCHAR(30) NOT NULL DEFAULT 'Scoring' CHECK (status IN ('Scoring', 'In Review', 'Approved', 'Paying', 'Paid', 'Rejected', 'PayoutFailed')),
   tokens_earned INT NOT NULL DEFAULT 0,
   sha256_hash VARCHAR(64),
   raw_metadata JSONB DEFAULT '{}'::jsonb,
@@ -103,18 +103,45 @@ ALTER TABLE x402_settlements DROP COLUMN IF EXISTS tx_hash;
 ALTER TABLE x402_settlements DROP COLUMN IF EXISTS chain_id;
 ALTER TABLE users DROP COLUMN IF EXISTS chain_id;
 
--- Status lifecycle: Pending -> Validated -> Term Sheet Issued -> Approved -> X402 Settled
--- Re-create the CHECK constraint idempotently to pick up new statuses
+-- ── Review + payout lifecycle (v2) ─────────────────────────────────────
+-- Scoring -> In Review -> Approved -> Paying -> Paid
+--                    \-> Rejected        \-> PayoutFailed (admin can retry)
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS ai_score INTEGER CHECK (ai_score BETWEEN 0 AND 100);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS ai_scoring JSONB;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS scoring_error TEXT;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS scoring_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS image_phash VARCHAR(32);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS final_score INTEGER CHECK (final_score BETWEEN 0 AND 100);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reward_base_units NUMERIC(20, 0);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reject_reason TEXT;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS payout_tx_id VARCHAR(64);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS payout_error TEXT;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS payout_started_at TIMESTAMPTZ;
+
 ALTER TABLE contributions DROP CONSTRAINT IF EXISTS contributions_status_check;
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'contributions_status_check'
-  ) THEN
-    ALTER TABLE contributions ADD CONSTRAINT contributions_status_check
-      CHECK (status IN ('Pending', 'Validated', 'Term Sheet Issued', 'Approved', 'X402 Settled'));
-  END IF;
-END $$;
+UPDATE contributions SET status = 'In Review' WHERE status IN ('Pending', 'Validated', 'Term Sheet Issued');
+UPDATE contributions SET status = 'Paid' WHERE status = 'X402 Settled';
+ALTER TABLE contributions ALTER COLUMN status SET DEFAULT 'Scoring';
+ALTER TABLE contributions ADD CONSTRAINT contributions_status_check
+  CHECK (status IN ('Scoring', 'In Review', 'Approved', 'Paying', 'Paid', 'Rejected', 'PayoutFailed'));
+
+-- Uploaded page photos (kept so the admin can see what was scored)
+CREATE TABLE IF NOT EXISTS contribution_images (
+  contribution_id VARCHAR(32) PRIMARY KEY REFERENCES contributions(id) ON DELETE CASCADE,
+  mime_type VARCHAR(64) NOT NULL,
+  bytes BYTEA NOT NULL,
+  sha256 VARCHAR(64) NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- x402 settlement receipts (v2): USDC atomic units + payer, one completed payout per contribution
+ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS asset VARCHAR(32);
+ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS amount_base_units NUMERIC(20, 0);
+ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS payer VARCHAR(58);
+-- CAIP-2 network ids ("algorand:...") mark v2 rows; legacy rows used "testnet"/"mainnet".
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_settle_v2_contribution
+  ON x402_settlements(contribution_id) WHERE status = 'completed' AND network LIKE '%:%';
 
 -- Performance Indexes
 CREATE INDEX IF NOT EXISTS idx_contrib_wallet ON contributions(wallet_address);

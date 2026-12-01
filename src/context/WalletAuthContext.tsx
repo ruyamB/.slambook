@@ -4,774 +4,339 @@ import algosdk from 'algosdk';
 import { PeraWalletConnect } from '@perawallet/connect';
 import { DeflyWalletConnect } from '@blockshake/defly-connect';
 import LuteConnect from 'lute-connect';
-import {
-  ALGORAND_NETWORKS,
-  DEFAULT_ALGORAND_NETWORK,
-  type AlgorandNetwork,
-} from '../config/algorand';
+import { ALGORAND, USDC_ASA_ID } from '../config/algorand';
 import type {
-  SlambookContribution,
-  WalletAuthContextType,
   AlgorandWalletType,
+  SlambookContribution,
+  UploadInput,
+  WalletAuthContextType,
 } from '../types/slambook';
 import { WalletAuthContext } from './walletContextDefinition';
+import { compressImage } from '../lib/compressImage';
+
+const SESSION_KEY = 'slambook_session';
+const POLL_MS = 6000;
+
+function isUserCancel(message: string) {
+  return /reject|cancel|closed/i.test(message);
+}
+
+function toB64(bytes: Uint8Array) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
 
 export function WalletAuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [activeWalletId, setActiveWalletId] = useState<AlgorandWalletType | null>(null);
-  const [network, setNetwork] = useState<AlgorandNetwork>(DEFAULT_ALGORAND_NETWORK);
-  const [balance, setBalance] = useState<string | null>(null);
+  const [algoBalance, setAlgoBalance] = useState<string | null>(null);
+  const [usdcBaseUnits, setUsdcBaseUnits] = useState<string | null>(null);
+  const [usdcOptedIn, setUsdcOptedIn] = useState<boolean | null>(null);
+  const [contributions, setContributions] = useState<SlambookContribution[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // References to singleton wallet connector instances
-  const peraWalletRef = useRef<PeraWalletConnect | null>(null);
-  const deflyWalletRef = useRef<DeflyWalletConnect | null>(null);
-  const luteWalletRef = useRef<LuteConnect | null>(null);
+  const peraRef = useRef<PeraWalletConnect | null>(null);
+  const deflyRef = useRef<DeflyWalletConnect | null>(null);
+  const luteRef = useRef<LuteConnect | null>(null);
 
-  // Initialize wallet connectors lazily
-  const getPera = useCallback(() => {
-    if (!peraWalletRef.current) {
-      peraWalletRef.current = new PeraWalletConnect({
-        shouldShowSignTxnToast: true,
-      });
-    }
-    return peraWalletRef.current;
-  }, []);
+  const getPera = useCallback(() => (peraRef.current ??= new PeraWalletConnect({ shouldShowSignTxnToast: true })), []);
+  const getDefly = useCallback(() => (deflyRef.current ??= new DeflyWalletConnect({ shouldShowSignTxnToast: true })), []);
+  const getLute = useCallback(() => (luteRef.current ??= new LuteConnect('Slambook')), []);
 
-  const getDefly = useCallback(() => {
-    if (!deflyWalletRef.current) {
-      deflyWalletRef.current = new DeflyWalletConnect({
-        shouldShowSignTxnToast: true,
-      });
-    }
-    return deflyWalletRef.current;
-  }, []);
+  const algod = useMemo(() => new algosdk.Algodv2(ALGORAND.algodToken, ALGORAND.algodUrl, ALGORAND.algodPort), []);
 
-  const getLute = useCallback(() => {
-    if (!luteWalletRef.current) {
-      luteWalletRef.current = new LuteConnect('Slambook');
-    }
-    return luteWalletRef.current;
-  }, []);
-
-  const networkConfig = useMemo(() => {
-    return ALGORAND_NETWORKS[network] || ALGORAND_NETWORKS.mainnet;
-  }, [network]);
-
-  // Fetch native ALGO balance from Algorand node (algod v2)
-  const fetchBalance = useCallback(async (address: string, currentNetwork: AlgorandNetwork) => {
-    if (!address || !algosdk.isValidAddress(address)) {
-      setBalance('0.0000');
-      return;
-    }
-
+  // ── Balances ────────────────────────────────────────────────────
+  const readAccount = useCallback(async (address: string) => {
     try {
-      const cfg = ALGORAND_NETWORKS[currentNetwork] || ALGORAND_NETWORKS.mainnet;
-      const algodClient = new algosdk.Algodv2(cfg.algodToken, cfg.algodUrl, cfg.algodPort);
-      const accountInfo = await algodClient.accountInformation(address).do();
-
-      if (accountInfo && typeof accountInfo.amount === 'bigint') {
-        const algos = Number(accountInfo.amount) / 1e6;
-        setBalance(algos.toFixed(4));
-      } else if (accountInfo && typeof (accountInfo as any).amount === 'number') {
-        const algos = (accountInfo as any).amount / 1e6;
-        setBalance(algos.toFixed(4));
-      } else {
-        setBalance('0.0000');
-      }
-    } catch (err) {
-      console.warn('[Algorand Node] Failed to fetch account balance:', err);
-      setBalance('0.0000');
+      const info = await algod.accountInformation(address).do();
+      setAlgoBalance((Number(info.amount) / 1e6).toFixed(2));
+      const usdc = (info.assets ?? []).find((a) => Number(a.assetId) === USDC_ASA_ID);
+      setUsdcOptedIn(Boolean(usdc));
+      setUsdcBaseUnits(usdc ? String(usdc.amount) : '0');
+    } catch {
+      // A brand-new, unfunded account is "not found" on algod.
+      setAlgoBalance('0.00');
+      setUsdcOptedIn(false);
+      setUsdcBaseUnits('0');
     }
-  }, []);
+  }, [algod]);
 
-  // Sync connected wallet address with PostgreSQL database (1 user = 1 entry)
-  const syncUserWithDb = useCallback(async (address: string, currentNetwork: AlgorandNetwork) => {
+  // ── Signing helpers ─────────────────────────────────────────────
+  const signTxn = useCallback(async (txn: algosdk.Transaction, address: string): Promise<Uint8Array | null> => {
+    if (activeWalletId === 'pera' && peraRef.current) {
+      return (await peraRef.current.signTransaction([[{ txn }]], address))?.[0] ?? null;
+    }
+    if (activeWalletId === 'defly' && deflyRef.current) {
+      return (await deflyRef.current.signTransaction([[{ txn }]], address))?.[0] ?? null;
+    }
+    const txnB64 = toB64(txn.toByte());
+    if (activeWalletId === 'lute' && luteRef.current) {
+      return (await luteRef.current.signTxns([{ txn: txnB64 }]))?.[0] ?? null;
+    }
+    if (activeWalletId === 'injected') {
+      const w = window as unknown as { algorand?: { signTxns?: (t: unknown[]) => Promise<unknown[]> } };
+      const res = await w.algorand?.signTxns?.([{ txn: txnB64 }]);
+      const first = res?.[0] as string | { signedTxn?: string } | undefined;
+      const b64 = typeof first === 'string' ? first : first?.signedTxn;
+      return b64 ? Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) : null;
+    }
+    return null;
+  }, [activeWalletId]);
+
+  const signBytes = useCallback(async (bytes: Uint8Array, address: string): Promise<string> => {
+    const wallet = activeWalletId === 'pera' ? peraRef.current : activeWalletId === 'defly' ? deflyRef.current : null;
+    const signer = wallet as unknown as { signData?: (d: unknown[], a: string) => Promise<Uint8Array[]> } | null;
+    if (!signer?.signData) throw new Error('Sign-in needs Pera or Defly (they can sign messages).');
+    const signed = await signer.signData([{ data: bytes, message: 'Sign in to Slambook' }], address);
+    if (!signed?.[0]) throw new Error('The wallet returned no signature.');
+    return toB64(signed[0]);
+  }, [activeWalletId]);
+
+  // ── Session: one signature, then a 12h token ────────────────────
+  const getSession = useCallback(async (): Promise<string | null> => {
+    if (!walletAddress) return null;
     try {
-      await fetch('/api/users/connect', {
+      const cached = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+      if (cached?.address === walletAddress && cached.expiresAt > Date.now() + 60_000) return cached.token;
+    } catch {
+      // ignore
+    }
+    try {
+      const ch = await fetch('/api/users/challenge', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-wallet-address': address,
-        },
-        body: JSON.stringify({
-          walletAddress: address,
-          network: currentNetwork,
-        }),
-      });
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ walletAddress, network: 'testnet' }),
+      }).then((r) => r.json());
+      if (!ch?.message) throw new Error(ch?.error || 'Could not start sign-in.');
+      const signature = await signBytes(new TextEncoder().encode(ch.message), walletAddress);
+      const proof = btoa(JSON.stringify({ address: walletAddress, message: ch.message, signature }));
+      const res = await fetch('/api/users/session', { method: 'POST', headers: { Authorization: `Bearer ${proof}` } });
+      const data = await res.json();
+      if (!res.ok || !data?.token) throw new Error(data?.error || 'Sign-in failed.');
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ address: walletAddress, token: data.token, expiresAt: data.expiresAt }));
+      return data.token as string;
     } catch (err) {
-      console.warn('[Neon DB User Sync]:', err);
+      const message = err instanceof Error ? err.message : String(err);
+      setAuthError(isUserCancel(message) ? 'Sign-in was cancelled.' : message);
+      return null;
     }
-  }, []);
+  }, [walletAddress, signBytes]);
 
-  // Rewards settle as testnet USDC (asset 10458941). An ASA transfer to a wallet
-  // that never opted into the asset fails facilitator simulation, so we ask the
-  // user's own wallet to sign a 0-amount self opt-in right after connecting.
-  const ensureRewardOptIn = useCallback(async (
-    address: string,
-    walletType: AlgorandWalletType,
-    currentNetwork: AlgorandNetwork,
-    silent = true
-  ): Promise<boolean> => {
-    const cfg = ALGORAND_NETWORKS[currentNetwork] || ALGORAND_NETWORKS.mainnet;
-    if (!cfg.isTestnet) {
-      if (!silent) setAuthError('USDC rewards settle on testnet - switch the network toggle to testnet first.');
-      return false;
-    }
+  // ── USDC opt-in (needed once before a wallet can receive rewards) ─
+  const enableUsdc = useCallback(async (): Promise<boolean> => {
+    if (!walletAddress) return false;
     try {
-      const algodClient = new algosdk.Algodv2(cfg.algodToken, cfg.algodUrl, cfg.algodPort);
-      const info: any = await algodClient.accountInformation(address).do();
-      const assets: Array<Record<string, any>> = info.assets || [];
-      const alreadyOptedIn = assets.some((a) => String(a.assetId ?? a['asset-id']) === '10458941');
-      if (alreadyOptedIn) return true;
-
-      const params = await algodClient.getTransactionParams().do();
-      const optInTxn = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
-        sender: address,
-        receiver: address,
-        assetIndex: BigInt(10458941),
+      const params = await algod.getTransactionParams().do();
+      const txn = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
+        sender: walletAddress,
+        receiver: walletAddress,
+        assetIndex: BigInt(USDC_ASA_ID),
         amount: BigInt(0),
-        note: new TextEncoder().encode('Slambook USDC reward opt-in'),
+        note: new TextEncoder().encode('Slambook: receive USDC rewards'),
         suggestedParams: params,
       });
-      const txnBytes = optInTxn.toByte();
-      const txnB64 = (() => {
-        let s = '';
-        for (let i = 0; i < txnBytes.length; i++) s += String.fromCharCode(txnBytes[i]);
-        return btoa(s);
-      })();
-
-      let signedBytes: Uint8Array | null = null;
-      if (walletType === 'pera' && peraWalletRef.current) {
-        const res = await peraWalletRef.current.signTransaction([[{ txn: optInTxn }]], address);
-        signedBytes = res?.[0] ?? null;
-      } else if (walletType === 'defly' && deflyWalletRef.current) {
-        const res = await (deflyWalletRef.current as any).signTransaction([[{ txn: optInTxn }]], address);
-        signedBytes = res?.[0] ?? null;
-      } else if (walletType === 'lute' && luteWalletRef.current) {
-        const res = await luteWalletRef.current.signTxns([{ txn: txnB64 }]);
-        signedBytes = res?.[0] ?? null;
-      } else if (walletType === 'injected') {
-        const anyWin = typeof window !== 'undefined' ? (window as any) : null;
-        const provider = anyWin?.algorand ?? anyWin?.algoSigner;
-        if (provider?.signTxns) {
-          const res = await provider.signTxns([{ txn: txnB64 }]);
-          const first = Array.isArray(res) ? res[0] : null;
-          const signedB64 = typeof first === 'string' ? first : first?.signedTxn;
-          signedBytes = signedB64
-            ? new Uint8Array(atob(signedB64).split('').map((c) => c.charCodeAt(0)))
-            : null;
-        }
-      }
-
-      if (!signedBytes) {
-        if (!silent) setAuthError('The wallet did not return a signed opt-in transaction.');
-        return false;
-      }
-      await algodClient.sendRawTransaction(signedBytes).do();
-      console.log('[Slambook] USDC reward opt-in submitted for', address);
+      const signed = await signTxn(txn, walletAddress);
+      if (!signed) throw new Error('The wallet did not sign the opt-in.');
+      const { txid } = await algod.sendRawTransaction(signed).do();
+      await algosdk.waitForConfirmation(algod, txid, 8);
+      await readAccount(walletAddress);
       return true;
-    } catch (err: any) {
-      const message = err?.message || String(err);
-      console.warn('[Slambook] USDC reward opt-in skipped:', message);
-      if (!silent) setAuthError(`USDC opt-in failed: ${message}`);
-      return false;
-    }
-  }, []);
-
-  // Explicit, user-facing way to enable x402 USDC rewards (dashboard button)
-  const enableUsdcRewards = useCallback(async (): Promise<boolean> => {
-    if (!walletAddress || !activeWalletId) {
-      setAuthError('Connect an Algorand wallet first to enable USDC rewards.');
-      return false;
-    }
-    return ensureRewardOptIn(walletAddress, activeWalletId, network, false);
-  }, [walletAddress, activeWalletId, network, ensureRewardOptIn]);
-
-  // Manage contributions per wallet address with DB sync & local storage cache
-  const [contributions, setContributions] = useState<SlambookContribution[]>([]);
-
-  useEffect(() => {
-    if (walletAddress) {
-      // Load local cache immediately
-      try {
-        const stored = localStorage.getItem(`slambook_contribs_${walletAddress}`);
-        if (stored) setContributions(JSON.parse(stored));
-      } catch {
-        // ignore
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/overspend|below min/i.test(message)) {
+        setAuthError('Your wallet needs a little testnet ALGO first (about 0.2).');
+      } else if (!isUserCancel(message)) {
+        setAuthError(`Could not enable USDC: ${message}`);
       }
+      return false;
+    }
+  }, [walletAddress, algod, signTxn, readAccount]);
 
-      // Fetch latest from backend API and enrich with settlement txIds
-      (async () => {
-        try {
-          const res = await fetch(`/api/contributions?wallet=${encodeURIComponent(walletAddress)}`);
-          const data = await res.json();
-          if (!data?.success || !Array.isArray(data.contributions)) return;
-
-          let contribs: SlambookContribution[] = data.contributions;
-
-          // Merge on-chain settlement txIds so settled cards show the explorer link
-          try {
-            const sRes = await fetch(`/api/settlements?wallet=${encodeURIComponent(walletAddress)}`);
-            const sData = await sRes.json();
-            if (sData?.success && Array.isArray(sData.settlements)) {
-              const byContrib = new Map<string, { txId?: string; x402TxId?: string; amountAlgo?: string }>();
-              for (const s of sData.settlements) {
-                if (s.contributionId && (s.txId || s.x402TxId)) {
-                  byContrib.set(s.contributionId, { txId: s.txId, x402TxId: s.x402TxId, amountAlgo: s.amountAlgo });
-                }
-              }
-              contribs = contribs.map((c) => {
-                const m = byContrib.get(c.id);
-                return m ? { ...c, settlementTxId: m.txId, settlementX402TxId: m.x402TxId, settlementAmountAlgo: m.amountAlgo } : c;
-              });
-            }
-          } catch {
-            // settlements are optional — don't block contributions
-          }
-
-          if (contribs.length > 0) {
-            setContributions(contribs);
-            localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(contribs));
-          }
-        } catch {
-          // Graceful fallback
-        }
-      })();
-    } else {
-      setContributions([]);
+  // ── Contributions ───────────────────────────────────────────────
+  const refreshContributions = useCallback(async () => {
+    if (!walletAddress) return;
+    try {
+      const data = await fetch(`/api/contributions?wallet=${encodeURIComponent(walletAddress)}`).then((r) => r.json());
+      if (data?.success && Array.isArray(data.contributions)) setContributions(data.contributions);
+    } catch {
+      // keep what we have; the next poll retries
     }
   }, [walletAddress]);
 
-  // Request a single-use sign-in challenge from the backend
-  const fetchChallenge = useCallback(async (): Promise<string | null> => {
-    try {
-      const res = await fetch('/api/users/challenge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ walletAddress, network }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data?.message) {
-        throw new Error(data?.error || 'Failed to request authentication challenge.');
-      }
-      return data.message as string;
-    } catch (err: any) {
-      setAuthError(err?.message || 'Could not reach the authentication challenge endpoint.');
-      return null;
+  useEffect(() => {
+    if (!walletAddress) {
+      setContributions([]);
+      return;
     }
-  }, [walletAddress, network]);
+    void refreshContributions();
+  }, [walletAddress, refreshContributions]);
 
-  // Request a challenge, sign it with the connected wallet, and return the
-  // base64 Bearer credential. Real Ed25519 signatures only — no fallbacks.
-  const createAuthToken = useCallback(async (): Promise<string | null> => {
-    const message = await fetchChallenge();
-    if (!message) return null;
+  // Poll while anything is moving, so status changes appear on their own.
+  const hasMoving = contributions.some((c) => ['Scoring', 'In Review', 'Approved', 'Paying'].includes(c.status));
+  const lastPaidCount = useRef(0);
+  useEffect(() => {
+    if (!walletAddress || !hasMoving) return;
+    const t = setInterval(() => void refreshContributions(), POLL_MS);
+    return () => clearInterval(t);
+  }, [walletAddress, hasMoving, refreshContributions]);
+  useEffect(() => {
+    const paid = contributions.filter((c) => c.status === 'Paid').length;
+    if (walletAddress && paid !== lastPaidCount.current) void readAccount(walletAddress);
+    lastPaidCount.current = paid;
+  }, [contributions, walletAddress, readAccount]);
 
-    const messageBytes = new TextEncoder().encode(message);
-    let signatureBase64: string;
-
+  const uploadPage = useCallback(async ({ type, file, title, author }: UploadInput): Promise<SlambookContribution | null> => {
+    setAuthError(null);
+    const token = await getSession();
+    if (!token) return null;
     try {
-      if (activeWalletId === 'pera' && peraWalletRef.current) {
-        const signed = await peraWalletRef.current.signData(
-          [{ data: messageBytes, message: 'Slambook Session Authentication' }],
-          walletAddress!
-        );
-        if (!signed?.[0]) throw new Error('Pera returned an empty signature.');
-        signatureBase64 = btoa(String.fromCharCode(...signed[0]));
-      } else if (activeWalletId === 'defly' && deflyWalletRef.current) {
-        const deflyInst = deflyWalletRef.current as any;
-        if (typeof deflyInst.signData !== 'function') {
-          throw new Error('Defly wallet does not expose data signing in this session.');
-        }
-        const signed = await deflyInst.signData(
-          [{ data: messageBytes, message: 'Slambook Session Authentication' }],
-          walletAddress!
-        );
-        if (!signed?.[0]) throw new Error('Defly returned an empty signature.');
-        signatureBase64 = btoa(String.fromCharCode(...signed[0]));
-      } else {
-        throw new Error('The connected wallet does not support cryptographic message signing. Please use Pera or Defly.');
-      }
-    } catch (err: any) {
-      const errMsg = err?.message || 'Authentication signature failed or rejected.';
-      if (!errMsg.includes('User rejected') && !errMsg.includes('cancelled') && !errMsg.includes('closed')) {
-        setAuthError(errMsg);
-      } else {
-        setAuthError('Signature request was rejected.');
-      }
-      return null;
-    }
-
-    return btoa(JSON.stringify({ address: walletAddress, message, signature: signatureBase64 }));
-  }, [fetchChallenge, activeWalletId, walletAddress]);
-
-  const addContribution = useCallback(async (c: Omit<SlambookContribution, 'id' | 'submittedAt'>) => {
-    if (!walletAddress) return false;
-    const optimisticId = `ALGO-${Date.now().toString(36).toUpperCase()}`;
-    const newContrib: SlambookContribution = {
-      ...c,
-      id: optimisticId,
-      submittedAt: new Date().toISOString(),
-      pendingSync: true,
-    };
-
-    // Optimistic UI update & local backup
-    setContributions((prev) => {
-      const updated = [newContrib, ...prev];
-      localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(updated));
-      return updated;
-    });
-
-    // Persist to database via authenticated API
-    try {
-      // Fresh single-use signed challenge for every write
-      const token = await createAuthToken();
-      if (!token) throw new Error('Wallet signature required — contribution not submitted. Please approve the signature request in your wallet.');
-
-      const res = await fetch('/api/contributions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          title: c.title,
-          author: c.author,
-          type: c.type,
-          annotation: c.annotation,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Submission failed (${res.status}).`);
-      }
-
-      // Reconcile with the authoritative server record (server-computed id/score/status)
-      const serverContrib: SlambookContribution = {
-        ...c,
-        id: data.contribution.id,
-        rarityScore: data.contribution.rarityScore,
-        status: data.contribution.status,
-        tokensEarned: data.contribution.tokensEarned,
-        submittedAt: data.contribution.submittedAt,
-        pendingSync: false,
-      };
-      setContributions((prev) => {
-        const updated = prev.map((item) => (item.id === optimisticId ? serverContrib : item));
-        localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(updated));
-        return updated;
-      });
-      setAuthError(null);
-      return true;
-    } catch (err: any) {
-      // Keep the local copy flagged as unsynced and LOUDLY surface the failure
-      const message = err?.message || 'Backend sync failed.';
-      console.warn('Backend sync deferred (persisted locally):', message);
-      setAuthError(`NOT SUBMITTED: ${message} Your entry is saved locally only — use "Retry Submission" on the card.`);
-      return false;
-    }
-  }, [walletAddress, createAuthToken]);
-
-  const submitWithImage = useCallback(async (data: { title: string; author: string; type: 'pages' | 'marginalia' | 'memory'; imageFile: File }): Promise<{ ok: boolean; scoring?: any; ocr?: any }> => {
-    if (!walletAddress) return { ok: false };
-    const optimisticId = `ALGO-${Date.now().toString(36).toUpperCase()}`;
-    const optimistic: SlambookContribution = {
-      id: optimisticId,
-      title: data.title,
-      author: data.author,
-      type: data.type,
-      annotation: '[scanning image...]',
-      rarityScore: 0,
-      status: 'Pending',
-      tokensEarned: 0,
-      submittedAt: new Date().toISOString(),
-      pendingSync: true,
-    };
-    setContributions((prev) => {
-      const updated = [optimistic, ...prev];
-      localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(updated));
-      return updated;
-    });
-
-    try {
-      const token = await createAuthToken();
-      if (!token) throw new Error('Wallet signature required — please approve the signature request.');
-
+      const image = await compressImage(file);
       const form = new FormData();
-      form.append('title', data.title);
-      form.append('author', data.author);
-      form.append('type', data.type);
-      form.append('image', data.imageFile);
-
-      const res = await fetch('/api/contributions/analyze', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      });
-      const json: any = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.success) {
-        throw new Error(json?.error || `Analysis failed (${res.status})${json?.details ? ': ' + json.details : ''}`);
-      }
-
-      const serverContrib: SlambookContribution = {
-        id: json.contribution.id,
-        title: json.contribution.title,
-        author: json.contribution.author,
-        type: json.contribution.type,
-        annotation: json.contribution.annotation,
-        rarityScore: json.contribution.rarityScore,
-        status: json.contribution.status,
-        tokensEarned: json.contribution.tokensEarned,
-        submittedAt: json.contribution.submittedAt,
-        pendingSync: false,
-      };
-      setContributions((prev) => {
-        const updated = prev.map((item) => (item.id === optimisticId ? serverContrib : item));
-        localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(updated));
-        return updated;
-      });
-      setAuthError(null);
-      return { ok: true, scoring: json.scoring, ocr: json.ocr };
-    } catch (err: any) {
-      const message = err?.message || 'Image analysis failed.';
-      console.warn('[Analyze] failed:', message);
-      setAuthError(`NOT SUBMITTED: ${message}`);
-      // keep optimistic flagged for retry
-      return { ok: false };
-    }
-  }, [walletAddress, createAuthToken]);
-
-  // Retry a failed submission: drop the stale local copy and resubmit it
-  const retryContribution = useCallback(async (id: string): Promise<boolean> => {
-    if (!walletAddress) return false;
-    const failed = contributions.find((item) => item.id === id);
-    if (!failed || !failed.pendingSync) return false;
-
-    setContributions((prev) => {
-      const updated = prev.filter((item) => item.id !== id);
-      localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(updated));
-      return updated;
-    });
-
-    const { pendingSync: _ignored, id: _oldId, submittedAt: _stamp, ...fields } = failed;
-    return addContribution(fields);
-  }, [walletAddress, contributions, addContribution]);
-
-  // Settle an approved contribution via X402 (validation/term sheet are admin-driven)
-  const advanceContribution = useCallback(async (
-    id: string,
-    action: 'settle'
-  ): Promise<boolean> => {
-    if (!walletAddress) return false;
-
-    try {
-      // The x402 reward settles as USDC — make sure the wallet opted in first,
-      // otherwise the facilitator payment fails and only the ALGO fallback runs.
-      if (action === 'settle' && activeWalletId) {
-        await ensureRewardOptIn(walletAddress, activeWalletId, network);
-      }
-
-      const token = await createAuthToken();
-      if (!token) throw new Error('Authentication required.');
-
-      const res = await fetch(`/api/settlements/${id}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({}),
-      });
+      form.append('type', type);
+      if (title) form.append('title', title);
+      if (author) form.append('author', author);
+      form.append('image', image, image.name);
+      const res = await fetch('/api/contributions', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        setAuthError(data?.error || `Pipeline action '${action}' failed.`);
-        return false;
-      }
-
-      // Reconcile local state with the server response
-      let nextStatus: string | undefined;
-      if (data.contribution?.status) {
-        nextStatus = data.contribution.status;
-      } else if (action === 'settle' && data.settled) {
-        nextStatus = 'X402 Settled';
-      }
-
-      if (nextStatus) {
-        setContributions((prev) => {
-          const updated = prev.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  status: nextStatus as SlambookContribution['status'],
-                  rarityScore: data.contribution?.rarityScore ?? item.rarityScore,
-                  tokensEarned: data.contribution?.tokensEarned ?? item.tokensEarned,
-                  settlementTxId: data.txId ?? item.settlementTxId,
-                  settlementX402TxId: data.x402TxId ?? item.settlementX402TxId,
-                  settlementAmountAlgo: data.txId
-                    ? (Number(data.amountMicroAlgos) / 1e6).toFixed(6)
-                    : item.settlementAmountAlgo,
-                }
-              : item
-          );
-          localStorage.setItem(`slambook_contribs_${walletAddress}`, JSON.stringify(updated));
-          return updated;
-        });
-      }
-
-      return true;
-    } catch (err: any) {
-      setAuthError(err?.message || `Pipeline action '${action}' failed.`);
-      return false;
+      if (res.status === 401) sessionStorage.removeItem(SESSION_KEY);
+      if (!res.ok || !data?.contribution) throw new Error(data?.error || 'Upload failed.');
+      setContributions((prev) => [data.contribution, ...prev.filter((c) => c.id !== data.contribution.id)]);
+      return data.contribution as SlambookContribution;
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : String(err));
+      return null;
     }
-  }, [walletAddress, activeWalletId, network, ensureRewardOptIn, createAuthToken]);
+  }, [getSession]);
 
-  // Disconnect active session
-  const disconnect = useCallback(async () => {
+  // Thumbnails never prompt for a signature: they appear once a session exists.
+  const fetchImage = useCallback(async (id: string): Promise<string | null> => {
+    let token: string | null = null;
     try {
-      if (activeWalletId === 'pera' && peraWalletRef.current) {
-        await peraWalletRef.current.disconnect().catch(() => {});
-      } else if (activeWalletId === 'defly' && deflyWalletRef.current) {
-        await deflyWalletRef.current.disconnect().catch(() => {});
-      }
+      const cached = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+      if (cached?.address === walletAddress && cached.expiresAt > Date.now()) token = cached.token;
     } catch {
       // ignore
-    } finally {
-      setWalletAddress(null);
-      setActiveWalletId(null);
-      setBalance(null);
-      setAuthError(null);
-      localStorage.removeItem('slambook_wallet_connected');
-      localStorage.removeItem('slambook_wallet_type');
     }
+    if (!token) return null;
+    const res = await fetch(`/api/contributions/${encodeURIComponent(id)}/image`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return null;
+    return URL.createObjectURL(await res.blob());
+  }, [walletAddress]);
+
+  // ── Connect / disconnect ────────────────────────────────────────
+  const disconnect = useCallback(async () => {
+    try {
+      if (activeWalletId === 'pera') await peraRef.current?.disconnect();
+      if (activeWalletId === 'defly') await deflyRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
+    setWalletAddress(null);
+    setActiveWalletId(null);
+    setAlgoBalance(null);
+    setUsdcBaseUnits(null);
+    setUsdcOptedIn(null);
+    setAuthError(null);
+    sessionStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem('slambook_wallet_type');
   }, [activeWalletId]);
 
-  // Connect to a specific Algorand Wallet (Pera, Defly, Lute, Injected)
-  const connectWallet = useCallback(async (walletType: AlgorandWalletType = 'pera') => {
+  const adopt = useCallback((address: string, type: AlgorandWalletType) => {
+    setWalletAddress(address);
+    setActiveWalletId(type);
+    localStorage.setItem('slambook_wallet_type', type);
+    void readAccount(address);
+    void fetch('/api/users/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ walletAddress: address, network: 'testnet' }),
+    }).catch(() => {});
+  }, [readAccount]);
+
+  const connectWallet = useCallback(async (type: AlgorandWalletType): Promise<boolean> => {
     setAuthError(null);
     setIsConnecting(true);
-
     try {
       let accounts: string[] = [];
-
-      if (walletType === 'pera') {
+      if (type === 'pera') {
         const pera = getPera();
         accounts = await pera.connect();
-        // Setup disconnect listener
-        pera.connector?.on('disconnect', () => {
-          disconnect();
-        });
-      } else if (walletType === 'defly') {
+        pera.connector?.on('disconnect', () => void disconnect());
+      } else if (type === 'defly') {
         const defly = getDefly();
         accounts = await defly.connect();
-        defly.connector?.on('disconnect', () => {
-          disconnect();
-        });
-      } else if (walletType === 'lute') {
-        const lute = getLute();
-        const cfg = ALGORAND_NETWORKS[network] || ALGORAND_NETWORKS.mainnet;
-        accounts = await lute.connect(cfg.genesisId);
-      } else if (walletType === 'injected') {
-        const anyWin = typeof window !== 'undefined' ? (window as any) : null;
-        if (anyWin?.algorand) {
-          const resp = await anyWin.algorand.enable();
-          accounts = resp?.accounts || [];
-        } else if (anyWin?.algoSigner) {
-          await anyWin.algoSigner.connect();
-          const cfg = ALGORAND_NETWORKS[network] || ALGORAND_NETWORKS.mainnet;
-          const ledgerName = cfg.isTestnet ? 'TestNet' : 'MainNet';
-          const signerAccounts = await anyWin.algoSigner.accounts({ ledger: ledgerName });
-          accounts = signerAccounts.map((a: any) => a.address);
-        } else {
-          throw new Error('No injected Algorand extension (Kibisis, AlgoSigner, etc.) detected in your browser.');
-        }
+        defly.connector?.on('disconnect', () => void disconnect());
+      } else if (type === 'lute') {
+        accounts = await getLute().connect(ALGORAND.genesisId);
+      } else {
+        const w = window as unknown as { algorand?: { enable: () => Promise<{ accounts?: string[] }> } };
+        if (!w.algorand) throw new Error('No Algorand browser extension found.');
+        accounts = (await w.algorand.enable()).accounts ?? [];
       }
-
-      if (!accounts || accounts.length === 0) {
-        throw new Error(`No accounts received from ${walletType.toUpperCase()} wallet.`);
-      }
-
-      const selectedAddress = accounts[0];
-      if (!algosdk.isValidAddress(selectedAddress)) {
-        throw new Error(`Invalid Algorand address received: ${selectedAddress}`);
-      }
-
-      setWalletAddress(selectedAddress);
-      setActiveWalletId(walletType);
-      localStorage.setItem('slambook_wallet_connected', 'true');
-      localStorage.setItem('slambook_wallet_type', walletType);
-
-      await fetchBalance(selectedAddress, network);
-      await syncUserWithDb(selectedAddress, network);
-      void ensureRewardOptIn(selectedAddress, walletType, network);
-    } catch (err: any) {
-      console.error(`[Algorand ${walletType} Connect Error]`, err);
-      // Suppress standard user rejection error noise
-      const errMsg = err?.message || `Failed to connect ${walletType} wallet.`;
-      if (!errMsg.includes('User rejected') && !errMsg.includes('cancelled') && !errMsg.includes('closed')) {
-        setAuthError(errMsg);
-      }
+      const address = accounts[0];
+      if (!address || !algosdk.isValidAddress(address)) throw new Error('The wallet returned no account.');
+      adopt(address, type);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!isUserCancel(message)) setAuthError(message);
+      return false;
     } finally {
       setIsConnecting(false);
     }
-    }, [network, getPera, getDefly, getLute, disconnect, fetchBalance, syncUserWithDb, ensureRewardOptIn]);
+  }, [getPera, getDefly, getLute, disconnect, adopt]);
 
-  // Silent auto-reconnect on mount if user previously authorized a wallet
+  // Silent reconnect for wallets that support it.
   useEffect(() => {
-    const init = async () => {
-      const wasConnected = localStorage.getItem('slambook_wallet_connected') === 'true';
-      const storedType = (localStorage.getItem('slambook_wallet_type') as AlgorandWalletType) || 'pera';
-      const storedNetwork = (localStorage.getItem('slambook_network') as AlgorandNetwork) || DEFAULT_ALGORAND_NETWORK;
-
-      setNetwork(storedNetwork);
-
-      if (wasConnected) {
-        try {
-          if (storedType === 'pera') {
-            const pera = getPera();
-            const accounts = await pera.reconnectSession();
-            if (accounts && accounts.length > 0 && algosdk.isValidAddress(accounts[0])) {
-              const addr = accounts[0];
-              setWalletAddress(addr);
-              setActiveWalletId('pera');
-              fetchBalance(addr, storedNetwork);
-              syncUserWithDb(addr, storedNetwork);
-              void ensureRewardOptIn(addr, 'pera', storedNetwork);
-              pera.connector?.on('disconnect', () => disconnect());
-            } else {
-              localStorage.removeItem('slambook_wallet_connected');
-            }
-          } else if (storedType === 'defly') {
-            const defly = getDefly();
-            const accounts = await defly.reconnectSession();
-            if (accounts && accounts.length > 0 && algosdk.isValidAddress(accounts[0])) {
-              const addr = accounts[0];
-              setWalletAddress(addr);
-              setActiveWalletId('defly');
-              fetchBalance(addr, storedNetwork);
-              syncUserWithDb(addr, storedNetwork);
-              void ensureRewardOptIn(addr, 'defly', storedNetwork);
-              defly.connector?.on('disconnect', () => disconnect());
-            } else {
-              localStorage.removeItem('slambook_wallet_connected');
-            }
-          } else if (storedType === 'lute') {
-            // Lute exposes no silent reconnect/session API; require manual reconnect
-            localStorage.removeItem('slambook_wallet_connected');
-          } else if (storedType === 'injected') {
-            const anyWin = typeof window !== 'undefined' ? (window as any) : null;
-            if (anyWin?.algorand) {
-              const resp = await anyWin.algorand.enable().catch(() => null);
-              if (resp?.accounts && resp.accounts.length > 0) {
-                const addr = resp.accounts[0];
-                setWalletAddress(addr);
-                setActiveWalletId('injected');
-                fetchBalance(addr, storedNetwork);
-                syncUserWithDb(addr, storedNetwork);
-                void ensureRewardOptIn(addr, 'injected', storedNetwork);
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('[Auto-reconnect error]', err);
-          localStorage.removeItem('slambook_wallet_connected');
+    (async () => {
+      // DEV ONLY: view the dashboard with a read-only address and the mock API (scripts/mock-api.ts).
+      const demo = import.meta.env.DEV ? new URLSearchParams(location.search).get('demoWallet') : null;
+      if (demo) {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify({ address: demo, token: 'demo', expiresAt: Date.now() + 3.6e6 }));
+        adopt(demo, 'pera');
+        setReady(true);
+        return;
+      }
+      const stored = localStorage.getItem('slambook_wallet_type') as AlgorandWalletType | null;
+      try {
+        if (stored === 'pera') {
+          const a = await getPera().reconnectSession();
+          if (a?.[0]) adopt(a[0], 'pera');
+        } else if (stored === 'defly') {
+          const a = await getDefly().reconnectSession();
+          if (a?.[0]) adopt(a[0], 'defly');
         }
+      } catch {
+        localStorage.removeItem('slambook_wallet_type');
       }
       setReady(true);
-    };
-
-    init();
-  }, [getPera, getDefly, disconnect, fetchBalance, syncUserWithDb, ensureRewardOptIn]);
-
-  // Switch between Algorand Mainnet and Testnet
-  const switchNetwork = useCallback((targetNetwork: AlgorandNetwork) => {
-    setNetwork(targetNetwork);
-    localStorage.setItem('slambook_network', targetNetwork);
-    if (walletAddress) {
-      fetchBalance(walletAddress, targetNetwork);
-      syncUserWithDb(walletAddress, targetNetwork);
-    }
-  }, [walletAddress, fetchBalance, syncUserWithDb]);
-
-  // Refresh balance manually
-  const refreshBalance = useCallback(async () => {
-    if (walletAddress) {
-      await fetchBalance(walletAddress, network);
-    }
-  }, [walletAddress, network, fetchBalance]);
-
-  // Sign cryptographic authentication challenge
-  // Returns { address, message, signature } for display/inspection purposes.
-  const signAuthMessage = useCallback(async () => {
-    if (!walletAddress) {
-      setAuthError('Please connect your Algorand wallet first.');
-      return null;
-    }
-
-    const token = await createAuthToken();
-    if (!token) return null;
-
-    try {
-      const payload = JSON.parse(atob(token));
-      return { address: payload.address, message: payload.message, signature: payload.signature };
-    } catch {
-      return null;
-    }
-  }, [walletAddress, createAuthToken]);
+    })();
+  }, [getPera, getDefly, adopt]);
 
   const clearError = useCallback(() => setAuthError(null), []);
 
   const value: WalletAuthContextType = useMemo(() => ({
     ready,
-    authenticated: Boolean(walletAddress),
     walletAddress,
-    walletType: activeWalletId,
-    balance,
-    network,
-    networkName: networkConfig.name,
-    isConnecting,
     activeWalletId,
+    isConnecting,
+    algoBalance,
+    usdcBaseUnits,
+    usdcOptedIn,
     connectWallet,
     disconnect,
-    switchNetwork,
-    signAuthMessage,
+    enableUsdc,
     contributions,
-    addContribution,
-    submitWithImage,
-    retryContribution,
-    advanceContribution,
-    enableUsdcRewards,
+    refreshContributions,
+    uploadPage,
+    fetchImage,
     authError,
     clearError,
-    refreshBalance,
-  }), [
-    ready,
-    walletAddress,
-    activeWalletId,
-    balance,
-    network,
-    networkConfig.name,
-    isConnecting,
-    connectWallet,
-    disconnect,
-    switchNetwork,
-    signAuthMessage,
-      contributions,
-      addContribution,
-      submitWithImage,
-      retryContribution,
-      advanceContribution,
-      enableUsdcRewards,
-    authError,
-    clearError,
-    refreshBalance,
-  ]);
+  }), [ready, walletAddress, activeWalletId, isConnecting, algoBalance, usdcBaseUnits, usdcOptedIn, connectWallet,
+    disconnect, enableUsdc, contributions, refreshContributions, uploadPage, fetchImage, authError, clearError]);
 
-  return (
-    <WalletAuthContext.Provider value={value}>
-      {children}
-    </WalletAuthContext.Provider>
-  );
+  return <WalletAuthContext.Provider value={value}>{children}</WalletAuthContext.Provider>;
 }
