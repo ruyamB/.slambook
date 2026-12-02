@@ -300,14 +300,15 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
       const body = kind === 'approve' ? { visualScore: score, meaningAdjust: meaning } : kind === 'reject' ? { reason: (reasonOverride ?? reason).trim() } : undefined;
       const r = await api(`/contributions/${row.id}/${path}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
       setBusy(null);
-      const b = r.body as { error?: string; amountBaseUnits?: string; paid?: boolean } | null;
+      const b = r.body as { error?: string; amountBaseUnits?: string; paid?: boolean; decision?: string | null; score?: number } | null;
       if (kind === 'approve' || kind === 'retry') {
         if (r.ok) await onDone(`Paid ${formatUsdc(b?.amountBaseUnits)} USDC via x402`);
         else await onDone(`Payout failed: ${b?.error ?? r.status}`, 'alert');
       } else if (kind === 'reject') {
         await onDone(r.ok ? 'Rejected' : b?.error ?? 'Could not reject', r.ok ? 'ink' : 'alert');
       } else {
-        await onDone(r.ok ? 'Measured again' : b?.error ?? 'Could not measure this photo', r.ok ? 'ink' : 'alert');
+        const outcome = b?.decision === 'auto' ? 'approved automatically, paying now' : b?.decision === 'deny' ? 'nothing to pay for' : 'held for review';
+        await onDone(r.ok ? `Measured again: ${b?.score ?? '–'}/100, ${outcome}` : b?.error ?? 'Could not measure this photo', r.ok ? 'ink' : 'alert');
       }
     },
     [api, row.id, score, meaning, reason, onDone],

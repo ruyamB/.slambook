@@ -111,9 +111,10 @@ ALTER TABLE contributions ADD COLUMN IF NOT EXISTS ai_scoring JSONB;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS scoring_error TEXT;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS scoring_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS image_phash VARCHAR(32);
--- Where the handwriting sits (16×16 hand-ink layout, 64 hex chars): duplicates need the
--- page hash AND this layout AND the amount of handwriting to match (rubric.ts).
-ALTER TABLE contributions ADD COLUMN IF NOT EXISTS hand_print VARCHAR(64);
+-- Where the handwriting sits (16×16 hand-ink layout, one hex digit per cell = 256 chars):
+-- duplicates need the page hash AND this layout AND the amount of handwriting to match.
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS hand_print VARCHAR(256);
+ALTER TABLE contributions ALTER COLUMN hand_print TYPE VARCHAR(256);
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS final_score INTEGER CHECK (final_score BETWEEN 0 AND 100);
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reward_base_units NUMERIC(20, 0);
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reject_reason TEXT;

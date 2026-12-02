@@ -6,7 +6,7 @@ import { issueAdminToken, requireAdmin, type AdminRequest } from '../middleware/
 import { getTreasury, PAYOUT_NETWORK } from '../config/chain';
 import { usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward';
 import { scoreContribution, recordTrainingExample } from '../services/scorer';
-import { approveAndPay, retryPayout, treasurySummary } from '../services/payoutFlow';
+import { approveAndPay, quoteAndDecide, retryPayout, treasurySummary } from '../services/payoutFlow';
 import { applyMeaning, MEANING_RANGE } from '../services/rubric';
 
 const router = Router();
@@ -187,16 +187,29 @@ router.post('/contributions/:id/reject', async (req: AdminRequest, res: Response
   return res.json({ rejected: true });
 });
 
-/** POST /api/admin/contributions/:id/rescore — measures the photo again (e.g. after the weights were retrained). */
+/**
+ * POST /api/admin/contributions/:id/rescore
+ * Measures the photo again (a failed measurement, or after retraining) and then
+ * runs the same path as a fresh upload: quote, policy, and an automatic payout
+ * when the rules allow. The old quote, reservation and reasons are cleared first.
+ */
 router.post('/contributions/:id/rescore', async (req: AdminRequest, res: Response) => {
+  const id = String(req.params.id);
   const r = await query(
-    `UPDATE contributions SET status = 'Scoring', updated_at = NOW()
+    `UPDATE contributions
+        SET status = 'Scoring', quote_base_units = NULL, quote_expires_at = NULL, quoted_at = NULL,
+            policy_decision = NULL, policy_reasons = NULL, updated_at = NOW()
       WHERE id = $1 AND status IN ('Scoring', 'In Review') RETURNING id`,
-    [req.params.id],
+    [id],
   );
   if (r.rowCount === 0) return res.status(409).json({ error: 'Only contributions awaiting review can be re-scored' });
-  const scored = await scoreContribution(String(req.params.id));
-  return res.status(scored.ok ? 200 : 422).json({ scored: scored.ok, score: scored.score, error: scored.error });
+  const scored = await scoreContribution(id);
+  if (!scored.ok) return res.status(422).json({ scored: false, error: scored.error });
+  const flow = await quoteAndDecide(id).catch((err) => {
+    console.error('[rescore] quote/decision failed:', err);
+    return null;
+  });
+  return res.json({ scored: true, score: scored.score, decision: flow?.decision ?? null, paying: flow?.payoutStarted ?? false, reasons: flow?.reasons ?? [] });
 });
 
 export default router;

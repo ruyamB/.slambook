@@ -145,6 +145,7 @@ function Uploader() {
       else if (created.status === 'Rejected') toast(created.rejectReason ?? 'Nothing to pay for on this page.', 'alert');
       else if (created.status === 'Approved' || created.status === 'Paying') toast(`Approved: ${formatUsdc(created.quoteBaseUnits)} USDC is on its way. The receipt appears in a few seconds.`);
       else if (created.status === 'PayoutFailed') toast('Approved, but the payout failed. It will be retried.', 'alert');
+      else if (created.status === 'Scoring') toast("We couldn't measure this photo. A reviewer will look at it, or try a sharper, brighter shot.", 'alert');
       else if (created.quoteBaseUnits && Number(created.quoteBaseUnits) > 0) toast(`Measured. You're quoted ${quoted} USDC; a person checks this one first.`);
       else toast('Measured. A person checks this one first.');
       reset();
@@ -305,7 +306,7 @@ function PageMemory({ c, i }: { c: SlambookContribution; i: number }) {
               <p className="label text-[0.65rem] text-ink-soft">{c.finalScore === null ? 'measured' : 'final score'}</p>
             </motion.div>
           ) : (
-            <p className="whisper text-lg text-ink-soft">{c.status === 'Scoring' ? 'an eye is reading your page…' : ''}</p>
+            <p className="whisper text-lg text-ink-soft">{c.status === 'Scoring' ? "couldn't be measured yet. a reviewer will look." : ''}</p>
           )}
           {c.status === 'Paid' && c.payoutTxId ? (
             <a href={ALGORAND.explorerTxUrl(c.payoutTxId)} target="_blank" rel="noreferrer" className="group flex items-end gap-1" aria-label="View on-chain receipt">

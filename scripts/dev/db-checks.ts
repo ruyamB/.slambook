@@ -158,7 +158,24 @@ async function fix6() {
   check('fix6: one image row for that photo', stored === 1, `${stored}`);
 }
 
-const all: Record<string, () => Promise<void>> = { fix1, fix2, fix4, fix6 };
+async function scoring() {
+  // The real scorer on a real JPEG, stored in Neon: every measured value (hashes,
+  // hand-ink print, features) must fit its column, and the page must reach In Review.
+  const sharp = (await import('sharp')).default;
+  const { scoreContribution } = await import('../../server/services/scorer');
+  const lines = Array.from({ length: 22 }, (_, i) => Array.from({ length: 9 }, (_, w) => `<rect x="${170 + w * 52}" y="${160 + i * 26}" width="${38 + ((i + w) % 3) * 5}" height="11" fill="#222"/>`).join('')).join('');
+  const notes = `<g fill="none" stroke="#1d3fb5" stroke-width="3">${Array.from({ length: 7 }, (_, i) => `<path d="M60 ${220 + i * 60} q 12 -18 24 0 t 24 0 t 24 0 t 24 0"/>`).join('')}<path d="M168 300 L 640 300"/></g>`;
+  const jpeg = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000"><rect width="800" height="1000" fill="#3a3027"/><rect x="30" y="20" width="740" height="960" fill="#efe8d6"/>${lines}${notes}</svg>`)).jpeg({ quality: 88 }).toBuffer();
+  const id = await page(0, { status: 'Scoring' });
+  await query(`INSERT INTO contribution_images (contribution_id, mime_type, bytes, sha256) VALUES ($1, 'image/jpeg', $2, $3)`,
+    [id, jpeg, crypto.createHash('sha256').update(jpeg).digest('hex')]);
+  const res = await scoreContribution(id);
+  const row = (await query(`SELECT status, ai_score, length(hand_print) hp, image_phash, scoring_error FROM contributions WHERE id = $1`, [id])).rows[0];
+  check('scoring: a real photo is measured and stored', res.ok && row.status === 'In Review', res.ok ? `score ${row.ai_score}` : String(res.error));
+  check('scoring: the hand-ink print fits its column', row.hp === 256, `${row.hp} chars`);
+}
+
+const all: Record<string, () => Promise<void>> = { scoring, fix1, fix2, fix4, fix6 };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(all);
 try {
   await cleanup();

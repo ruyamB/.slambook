@@ -391,8 +391,8 @@ const HAND_HASH_MIN_INK = 0.006;
 
 /**
  * Where the handwriting sits: the hand-ink mask as a 16×16 density grid, lightly
- * smoothed and normalised to its densest cell, quantised to 4 bits per cell (64
- * hex chars). Compared by cosine similarity (rubric.ts handPrintSimilarity), which is far
+ * smoothed and normalised to its densest cell, quantised to 4 bits per cell (256
+ * hex chars, one per cell). Compared by cosine similarity (rubric.ts handPrintSimilarity), which is far
  * steadier than a DCT hash of a binary mask under resizing, JPEG and exposure.
  */
 function handPrint(hand: Uint8Array, W: number, H: number): string {
