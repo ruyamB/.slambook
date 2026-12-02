@@ -35,6 +35,11 @@ export interface SlambookContribution {
   finalScore: number | null;
   dimensions: DimensionScores | null;
   rewardBaseUnits: string | null;
+  /** What the treasury quoted for this page (USDC atomic units). */
+  quoteBaseUnits?: string | null;
+  /** auto: paid without review · review: a person checks first · deny: nothing to pay · manual: approved by a reviewer. */
+  policyDecision?: 'auto' | 'review' | 'deny' | 'manual' | null;
+  policyReasons?: string[] | null;
   payoutTxId: string | null;
   rejectReason: string | null;
   submittedAt: string;

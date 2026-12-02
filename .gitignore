@@ -30,3 +30,6 @@ dist-ssr
 docs/whitepaper.md
 docs/yellow-paper.md
 brag/
+
+# Local database backups (never commit)
+.backups/

@@ -292,14 +292,6 @@ export function WalletAuthProvider({ children }: { children: ReactNode }) {
   // Silent reconnect for wallets that support it.
   useEffect(() => {
     (async () => {
-      // DEV ONLY: view the dashboard with a read-only address and the mock API (scripts/mock-api.ts).
-      const demo = import.meta.env.DEV ? new URLSearchParams(location.search).get('demoWallet') : null;
-      if (demo) {
-        sessionStorage.setItem(SESSION_KEY, JSON.stringify({ address: demo, token: 'demo', expiresAt: Date.now() + 3.6e6 }));
-        adopt(demo, 'pera');
-        setReady(true);
-        return;
-      }
       const stored = localStorage.getItem('slambook_wallet_type') as AlgorandWalletType | null;
       try {
         if (stored === 'pera') {

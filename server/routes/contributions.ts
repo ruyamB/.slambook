@@ -5,6 +5,7 @@ import { query, withTransaction } from '../db/index';
 import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
 import { contributionTypeSchema, ALGORAND_ADDRESS } from '../validation';
 import { scoreContribution } from '../services/scorer';
+import { quoteAndDecide } from '../services/payoutFlow';
 import { z } from 'zod';
 
 const router = Router();
@@ -25,6 +26,9 @@ const CONTRIBUTION_SELECT = `
         ai_scoring->'dimensions' as "dimensions",
         reward_base_units::text as "rewardBaseUnits",
         payout_tx_id as "payoutTxId",
+        quote_base_units::text as "quoteBaseUnits",
+        policy_decision as "policyDecision",
+        policy_reasons as "policyReasons",
         reject_reason as "rejectReason",
         submitted_at as "submittedAt",
         updated_at as "updatedAt"
@@ -78,8 +82,11 @@ const uploadFieldsSchema = z.object({
 
 /**
  * POST /api/contributions  (wallet auth; multipart: image, type, title?, author?)
- * Stores the photo and scores it right away with the visual classifier. The
- * wallet address comes only from the verified signature.
+ * Stores the photo, measures it with the visual classifier, quotes what the
+ * treasury can afford, and pays it immediately when the payout policy allows
+ * (otherwise it waits for a reviewer). The wallet address comes only from the
+ * verified signature. Waits for an automatic payout to settle (~6–7 s), because
+ * serverless functions can be stopped once they respond.
  */
 router.post('/', requireWalletAuth, (req, res, next) => {
   upload.single('image')(req, res, (err: unknown) => {
@@ -124,8 +131,23 @@ router.post('/', requireWalletAuth, (req, res, next) => {
     });
 
     const scored = await scoreContribution(contribId);
+    let flow = null;
+    if (scored.ok) {
+      try {
+        flow = await quoteAndDecide(contribId);
+      } catch (err) {
+        // The page stays In Review without a quote; a reviewer can still approve it.
+        console.error('[upload] quote/payout failed:', err);
+      }
+    }
     const row = await query(`${CONTRIBUTION_SELECT} WHERE id = $1`, [contribId]);
-    return res.status(201).json({ success: true, scored: scored.ok, contribution: row.rows[0] });
+    return res.status(201).json({
+      success: true,
+      scored: scored.ok,
+      decision: flow?.decision ?? null,
+      paid: flow?.payout?.ok ?? false,
+      contribution: row.rows[0],
+    });
   } catch (error) {
     console.error('[upload] failed:', error);
     return res.status(500).json({ error: 'Failed to save your upload' });

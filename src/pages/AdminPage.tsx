@@ -4,6 +4,7 @@ import { ArrowUpRight, ChevronDown, LogOut, Minus, Plus, RefreshCw, ZoomIn, Zoom
 import { Rpg, useToast } from '../components/ui';
 import { DreamIn, Eye, Sparkle } from '../components/dream';
 import { ALGORAND, formatUsdc, shortAddress } from '../config/algorand';
+import { reasonText } from '../lib/payoutReasons';
 import { DIMENSION_LABELS, type ContributionStatus, type ContributionType, type Dimension, type DimensionScores } from '../types/slambook';
 
 const TOKEN_KEY = 'slambook_admin_token';
@@ -19,6 +20,9 @@ interface AdminRow {
   aiScore: number | null;
   finalScore: number | null;
   meaningAdjust?: number | null;
+  quoteBaseUnits?: string | null;
+  policyDecision?: string | null;
+  policyReasons?: string[] | null;
   aiScoring: {
     model?: string;
     dimensions?: DimensionScores;
@@ -37,7 +41,7 @@ interface AdminData {
   contributions: AdminRow[];
   counts: Partial<Record<ContributionStatus, number>>;
   reward: { usdcPerPoint: number; multipliers: Record<ContributionType, number> };
-  treasury: { address: string; network: string } | null;
+  treasury: (TreasuryInfo & { address: string; network: string }) | null;
 }
 
 const TABS: { status: ContributionStatus; label: string }[] = [
@@ -66,6 +70,29 @@ interface Measured {
   yellowing: number;
   printRegularity: number;
   photoQuality: number;
+}
+
+/** Treasury state and payout parameters from server/services/payoutFlow.ts treasurySummary(). */
+interface TreasuryInfo {
+  balanceBaseUnits: number | null;
+  reservedBaseUnits: number;
+  availableBaseUnits: number | null;
+  health: number | null;
+  autoTodayBaseUnits: number;
+  autoTodayPages: number;
+  policy: {
+    autoEnabled: boolean; autoMinScore: number; autoMaxBaseUnits: number; floorBaseUnits: number; floatBaseUnits: number;
+    targetBaseUnits: number; maxSharePerPage: number; globalDailyMaxBaseUnits: number; walletDailyMaxBaseUnits: number; walletDailyMaxPages: number;
+  };
+}
+
+/** Same rule as server/services/pricing.ts quotePage, so the preview matches what will be paid. */
+function previewQuote(nominal: number, t: TreasuryInfo | null | undefined): number {
+  if (!t || t.availableBaseUnits === null || t.health === null) return nominal;
+  const cap = Math.floor(t.availableBaseUnits * t.policy.maxSharePerPage);
+  if (cap <= 0) return 0;
+  const scaled = Math.floor(nominal * t.health);
+  return Math.min(cap, Math.max(scaled, Math.min(t.policy.floorBaseUnits, cap)));
 }
 
 const MEANING_RANGE = 20;
@@ -172,9 +199,7 @@ function ReviewDesk({ token, onSignOut }: { token: string; onSignOut: () => void
         </DreamIn>
         <div className="flex items-center gap-4 pb-1">
           {data?.treasury ? (
-            <a className="label flex items-center gap-1 text-xs hover:underline" href={ALGORAND.explorerAccountUrl(data.treasury.address)} target="_blank" rel="noreferrer">
-              Treasury {shortAddress(data.treasury.address)} <ArrowUpRight className="size-4" strokeWidth={3} />
-            </a>
+            <TreasuryPanel t={data.treasury} />
           ) : (
             <span className="label rounded-md bg-peach px-2 py-1 text-xs">No treasury set: payouts will fail</span>
           )}
@@ -256,7 +281,8 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
 
   const perPoint = data.reward.usdcPerPoint;
   const multiplier = data.reward.multipliers[row.type] ?? 1;
-  const pays = Math.floor(final * Math.round(perPoint * 1e6) * Math.round(multiplier * 1e4) / 1e4);
+  const nominal = Math.floor(final * Math.round(perPoint * 1e6) * Math.round(multiplier * 1e4) / 1e4);
+  const pays = previewQuote(nominal, data.treasury);
 
   useEffect(() => {
     let url: string | null = null;
@@ -352,6 +378,12 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
                 ))}
               </div>
             )}
+            {row.policyReasons && row.policyReasons.length > 0 && (
+              <p className="mt-2 text-xs leading-snug text-ink-soft">
+                Held for review: {reasonText(row.policyReasons)}.
+                {row.quoteBaseUnits && Number(row.quoteBaseUnits) > 0 ? ` Quoted ${formatUsdc(row.quoteBaseUnits)} USDC at upload; approving re-prices against the treasury now.` : ''}
+              </p>
+            )}
             <div className="mt-2 flex items-center justify-between gap-2">
               <div className="flex gap-1">
                 <Step onClick={() => setScore((s) => Math.max(0, s - 5))} label="−5"><Minus className="size-3.5" strokeWidth={3} />5</Step>
@@ -443,6 +475,22 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
         )}
       </div>
     </motion.article>
+  );
+}
+
+function TreasuryPanel({ t }: { t: TreasuryInfo & { address: string } }) {
+  const u = (n: number | null) => (n === null ? '–' : formatUsdc(String(n)));
+  return (
+    <div className="cloudpane flex flex-wrap items-center gap-x-5 gap-y-1 px-4 py-2 text-xs">
+      <a className="label flex items-center gap-1 hover:underline" href={ALGORAND.explorerAccountUrl(t.address)} target="_blank" rel="noreferrer">
+        Treasury {shortAddress(t.address)} <ArrowUpRight className="size-4" strokeWidth={3} />
+      </a>
+      <span><b className="num">{u(t.balanceBaseUnits)}</b> USDC held</span>
+      <span><b className="num">{u(t.availableBaseUnits)}</b> available</span>
+      <span>health <b className="num">{t.health === null ? '–' : `${t.health.toFixed(2)}×`}</b></span>
+      <span>auto today <b className="num">{u(t.autoTodayBaseUnits)}</b> / {u(t.policy.globalDailyMaxBaseUnits)}</span>
+      <span className={`label rounded-full px-2 py-0.5 ${t.policy.autoEnabled ? 'bg-mint' : 'bg-peach'}`}>auto-pay {t.policy.autoEnabled ? 'on' : 'off'}</span>
+    </div>
   );
 }
 

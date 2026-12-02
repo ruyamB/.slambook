@@ -18,7 +18,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        // API_PROXY_TARGET lets the dev mock (scripts/mock-api.ts) or another port stand in.
+        // API_PROXY_TARGET points the dev proxy at the API server when it runs on another port.
         target: process.env.API_PROXY_TARGET || 'http://localhost:3001',
         changeOrigin: true,
       },

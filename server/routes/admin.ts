@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { query } from '../db/index';
 import { issueAdminToken, requireAdmin, type AdminRequest } from '../middleware/admin';
 import { getTreasury, PAYOUT_NETWORK } from '../config/chain';
-import { computeReward, usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward';
+import { usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward';
 import { runPayout } from '../services/payout/index';
 import { scoreContribution, recordTrainingExample } from '../services/scorer';
+import { approveAndPay, treasurySummary } from '../services/payoutFlow';
 import { applyMeaning, MEANING_RANGE } from '../services/rubric';
 
 const router = Router();
@@ -56,6 +57,10 @@ const ADMIN_SELECT = `
     c.ai_score as "aiScore",
     c.final_score as "finalScore",
     c.meaning_adjust as "meaningAdjust",
+    c.quote_base_units::text as "quoteBaseUnits",
+    c.quote_expires_at as "quoteExpiresAt",
+    c.policy_decision as "policyDecision",
+    c.policy_reasons as "policyReasons",
     c.ai_scoring as "aiScoring",
     c.scoring_error as "scoringError",
     c.scoring_attempts as "scoringAttempts",
@@ -81,9 +86,10 @@ router.get('/contributions', async (req: Request, res: Response) => {
       params.push(status);
     }
     sql += ` ORDER BY (c.status = 'In Review') DESC, c.submitted_at ASC LIMIT 200`;
-    const [rows, counts] = await Promise.all([
+    const [rows, counts, treasuryState] = await Promise.all([
       query(sql, params),
       query(`SELECT status, COUNT(*)::int AS n FROM contributions GROUP BY status`),
+      treasurySummary(),
     ]);
     const treasury = getTreasury();
     return res.json({
@@ -91,7 +97,7 @@ router.get('/contributions', async (req: Request, res: Response) => {
       contributions: rows.rows,
       counts: Object.fromEntries(counts.rows.map((r) => [r.status, r.n])),
       reward: { usdcPerPoint: usdcPerPoint(), multipliers: TYPE_MULTIPLIERS },
-      treasury: treasury ? { address: treasury.address, network: PAYOUT_NETWORK } : null,
+      treasury: treasury ? { address: treasury.address, network: PAYOUT_NETWORK, ...treasuryState } : null,
     });
   } catch (error) {
     console.error('Error fetching admin contributions:', error);
@@ -125,25 +131,21 @@ router.post('/contributions/:id/approve', async (req: AdminRequest, res: Respons
   const meaningAdjust = 'visualScore' in body ? body.meaningAdjust : 0;
   const data = { finalScore: 'visualScore' in body ? applyMeaning(body.visualScore, body.meaningAdjust) : body.finalScore };
   try {
-    const updated = await query(
-      `UPDATE contributions
-          SET status = 'Approved', final_score = $2, rarity_score = $2, meaning_adjust = $3, reviewed_at = NOW(), updated_at = NOW()
-        WHERE id = $1 AND status = 'In Review'
-        RETURNING ai_score, type`,
-      [req.params.id, data.finalScore, meaningAdjust],
-    );
-    if (updated.rowCount === 0) return res.status(409).json({ error: 'Only contributions in review can be approved' });
+    const id = String(req.params.id);
+    // Re-prices against a fresh treasury read, reserves, then pays through x402.
+    const result = await approveAndPay(id, data.finalScore, meaningAdjust);
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
 
-    const { ai_score: aiScore, type } = updated.rows[0];
-    const reward = computeReward(data.finalScore, type);
+    const ai = await query(`SELECT ai_score FROM contributions WHERE id = $1`, [id]);
+    const aiScore: number | null = ai.rows[0]?.ai_score ?? null;
     await query(
       `INSERT INTO validator_audits (contribution_id, agent_id, score, findings, consensus_reached)
        VALUES ($1, 'admin-review', $2, $3::jsonb, true)`,
-      [req.params.id, data.finalScore, JSON.stringify({ aiScore, finalScore: data.finalScore, meaningAdjust, delta: aiScore === null ? null : data.finalScore - aiScore, rewardBaseUnits: reward.baseUnits })],
+      [id, data.finalScore, JSON.stringify({ aiScore, finalScore: data.finalScore, meaningAdjust, delta: aiScore === null ? null : data.finalScore - aiScore, quoteBaseUnits: result.quote.amountBaseUnits, treasuryHealth: result.quote.health })],
     );
-    await recordTrainingExample(String(req.params.id), 'approved', data.finalScore, meaningAdjust);
+    await recordTrainingExample(id, 'approved', data.finalScore, meaningAdjust);
 
-    const payout = await runPayout(String(req.params.id));
+    const payout = result.payout!;
     if (!payout.ok) return res.status(payout.status).json({ approved: true, paid: false, error: payout.error });
     return res.json({ approved: true, paid: true, txId: payout.txId, amountBaseUnits: payout.amountBaseUnits });
   } catch (error) {

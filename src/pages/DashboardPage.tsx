@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotionConfig as useReducedMotion } f
 import { ArrowUpRight, Plus, RotateCcw } from 'lucide-react';
 import { useSlambookAuth } from '../hooks/useSlambookAuth';
 import { PaidSeal, Rpg, StatusTrack, useToast } from '../components/ui';
+import { reasonText } from '../lib/payoutReasons';
 import { DreamIn, Eye, Sparkle } from '../components/dream';
 import { ALGORAND, formatUsdc } from '../config/algorand';
 import type { ContributionType, SlambookContribution } from '../types/slambook';
@@ -139,7 +140,12 @@ function Uploader() {
     const created = await uploadPage({ type, file, title: title.trim() || undefined, author: author.trim() || undefined });
     setBusy(false);
     if (created) {
-      toast('Your page drifted in and was measured. A person reads it next.');
+      const quoted = formatUsdc(created.quoteBaseUnits);
+      if (created.status === 'Paid') toast(`Paid ${formatUsdc(created.rewardBaseUnits)} USDC. The receipt is on the chain.`);
+      else if (created.status === 'Rejected') toast(created.rejectReason ?? 'Nothing to pay for on this page.', 'alert');
+      else if (created.status === 'PayoutFailed') toast('Approved, but the payout failed. It will be retried.', 'alert');
+      else if (created.quoteBaseUnits && Number(created.quoteBaseUnits) > 0) toast(`Measured. You're quoted ${quoted} USDC; a person checks this one first.`);
+      else toast('Measured. A person checks this one first.');
       reset();
     }
   };
@@ -287,6 +293,9 @@ function PageMemory({ c, i }: { c: SlambookContribution; i: number }) {
         </div>
         <StatusTrack status={c.status} />
         {c.status === 'Rejected' && c.rejectReason && <p className="text-sm">{c.rejectReason}</p>}
+        {c.status === 'In Review' && c.policyReasons && c.policyReasons.length > 0 && (
+          <p className="text-sm text-ink-soft">A person checks this one: {reasonText(c.policyReasons)}.</p>
+        )}
 
         <div className="mt-auto flex flex-wrap items-end justify-between gap-3">
           {showScore ? (
@@ -304,6 +313,8 @@ function PageMemory({ c, i }: { c: SlambookContribution; i: number }) {
             </a>
           ) : c.rewardBaseUnits && Number(c.rewardBaseUnits) > 0 ? (
             <p className="label num text-sm">{formatUsdc(c.rewardBaseUnits)} USDC</p>
+          ) : c.status === 'In Review' && c.quoteBaseUnits && Number(c.quoteBaseUnits) > 0 ? (
+            <p className="label num text-sm">quoted {formatUsdc(c.quoteBaseUnits)} USDC</p>
           ) : null}
         </div>
       </div>
