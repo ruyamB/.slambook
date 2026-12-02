@@ -111,6 +111,10 @@ ALTER TABLE contributions ADD COLUMN IF NOT EXISTS ai_scoring JSONB;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS scoring_error TEXT;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS scoring_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS image_phash VARCHAR(32);
+-- Where the handwriting sits (16×16 hand-ink layout, one hex digit per cell = 256 chars):
+-- duplicates need the page hash AND this layout AND the amount of handwriting to match.
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS hand_print VARCHAR(256);
+ALTER TABLE contributions ALTER COLUMN hand_print TYPE VARCHAR(256);
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS final_score INTEGER CHECK (final_score BETWEEN 0 AND 100);
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reward_base_units NUMERIC(20, 0);
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS reject_reason TEXT;
@@ -140,7 +144,12 @@ CREATE TABLE IF NOT EXISTS contribution_images (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- One upload per exact photo, enforced by the database (concurrent uploads included).
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_contribution_image_sha256 ON contribution_images(sha256);
+
 -- x402 settlement receipts (v2): USDC atomic units + payer, one completed payout per contribution
+-- CAIP-2 network ids are longer than 32 chars ("algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe" is 40).
+ALTER TABLE x402_settlements ALTER COLUMN network TYPE VARCHAR(64);
 ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS asset VARCHAR(32);
 ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS amount_base_units NUMERIC(20, 0);
 ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS payer VARCHAR(58);

@@ -85,8 +85,8 @@ const uploadFieldsSchema = z.object({
  * Stores the photo, measures it with the visual classifier, quotes what the
  * treasury can afford, and pays it immediately when the payout policy allows
  * (otherwise it waits for a reviewer). The wallet address comes only from the
- * verified signature. Waits for an automatic payout to settle (~6–7 s), because
- * serverless functions can be stopped once they respond.
+ * verified signature. Responds as soon as the quote is decided; an automatic
+ * payout then settles in the background (waitUntil), and the dashboard polls.
  */
 router.post('/', requireWalletAuth, (req, res, next) => {
   upload.single('image')(req, res, (err: unknown) => {
@@ -113,22 +113,33 @@ router.post('/', requireWalletAuth, (req, res, next) => {
 
     const contribId = `SB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
-    await withTransaction(async (db) => {
-      await db.query(
-        `INSERT INTO users (wallet_address, network, last_seen_at) VALUES ($1, 'testnet', NOW())
-         ON CONFLICT (wallet_address) DO UPDATE SET last_seen_at = NOW()`,
-        [walletAddress],
-      );
-      await db.query(
-        `INSERT INTO contributions (id, wallet_address, title, author, type, annotation, rarity_score, status, tokens_earned, sha256_hash, submitted_at)
-         VALUES ($1, $2, $3, $4, $5, '', 0, 'Scoring', 0, $6, NOW())`,
-        [contribId, walletAddress, title || 'Untitled page', author || 'Unknown', type, sha256],
-      );
-      await db.query(
-        `INSERT INTO contribution_images (contribution_id, mime_type, bytes, sha256) VALUES ($1, $2, $3, $4)`,
-        [contribId, req.file!.mimetype, req.file!.buffer, sha256],
-      );
-    });
+    try {
+      await withTransaction(async (db) => {
+        await db.query(
+          `INSERT INTO users (wallet_address, network, last_seen_at) VALUES ($1, 'testnet', NOW())
+           ON CONFLICT (wallet_address) DO UPDATE SET last_seen_at = NOW()`,
+          [walletAddress],
+        );
+        await db.query(
+          `INSERT INTO contributions (id, wallet_address, title, author, type, annotation, rarity_score, status, tokens_earned, sha256_hash, submitted_at)
+           VALUES ($1, $2, $3, $4, $5, '', 0, 'Scoring', 0, $6, NOW())`,
+          [contribId, walletAddress, title || 'Untitled page', author || 'Unknown', type, sha256],
+        );
+        await db.query(
+          `INSERT INTO contribution_images (contribution_id, mime_type, bytes, sha256) VALUES ($1, $2, $3, $4)`,
+          [contribId, req.file!.mimetype, req.file!.buffer, sha256],
+        );
+      });
+    } catch (err) {
+      // The SELECT above is only a fast path: two identical uploads arriving together
+      // both pass it, and the unique index lets exactly one of them in.
+      const pgErr = err as { code?: string; constraint?: string };
+      if (pgErr.code === '23505' && pgErr.constraint === 'uniq_contribution_image_sha256') {
+        const first = await query(`SELECT contribution_id AS id FROM contribution_images WHERE sha256 = $1`, [sha256]);
+        return res.status(409).json({ error: 'This exact photo was already submitted', contributionId: first.rows[0]?.id });
+      }
+      throw err;
+    }
 
     const scored = await scoreContribution(contribId);
     let flow = null;
@@ -145,7 +156,7 @@ router.post('/', requireWalletAuth, (req, res, next) => {
       success: true,
       scored: scored.ok,
       decision: flow?.decision ?? null,
-      paid: flow?.payout?.ok ?? false,
+      paying: flow?.payoutStarted ?? false,
       contribution: row.rows[0],
     });
   } catch (error) {

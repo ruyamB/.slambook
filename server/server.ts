@@ -6,8 +6,9 @@ import protectedRouter from './routes/protected';
 import settlementsRouter from './routes/settlements';
 import usersRouter from './routes/users';
 import adminRouter from './routes/admin';
+import statsRouter from './routes/stats';
 import { query } from './db/index';
-import { getTreasury } from './config/chain';
+import { getTreasury, resolveApiBaseUrl } from './config/chain';
 import { mountRewardResource } from './x402/rewardResource';
 import { findPayableReward, recordSettlement } from './services/payout/index';
 
@@ -65,9 +66,12 @@ app.use((req, res, next) => {
 app.get('/api/health', async (_req: Request, res: Response) => {
   try {
     const dbCheck = await query('SELECT NOW() as db_time, current_database() as db_name');
+    const base = resolveApiBaseUrl();
     return res.json({
       status: 'online',
       protocol: 'slambook',
+      // 'ready' only when a treasury is configured and its x402 call has a usable URL.
+      payouts: !getTreasury() ? 'no_treasury' : base.reachable ? 'ready' : 'misconfigured',
       database: {
         connected: true,
         dbName: dbCheck.rows[0].db_name,
@@ -93,10 +97,16 @@ app.use('/api/users', usersRouter);
 app.use('/api/contributions', contributionsRouter);
 app.use('/api/protected', protectedRouter);
 app.use('/api/settlements', settlementsRouter);
+app.use('/api/stats', statsRouter);
 app.use('/api/admin', adminRouter);
 
 // ── x402 reward resource: the treasury pays contributors through a real x402 v2 exchange.
 const treasury = getTreasury();
+if (treasury) {
+  const base = resolveApiBaseUrl();
+  if (!base.reachable) console.error(`[payout] MISCONFIGURED: ${base.warning} Payouts will fail until this is fixed.`);
+  else if (base.warning) console.warn(`[payout] ${base.warning}`);
+}
 if (treasury) {
   mountRewardResource(app, {
     treasuryAddress: treasury.address,

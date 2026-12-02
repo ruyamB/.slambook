@@ -13,6 +13,7 @@
     "allowImportingTsExtensions": true,
     "ignoreDeprecations": "6.0",
     "paths": {
+      "@/*": ["./src/*"],
       "@privy-io/react-auth": ["./node_modules/@privy-io/react-auth/dist/dts/index.d.ts"]
     },
     "verbatimModuleSyntax": true,

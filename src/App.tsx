@@ -1,33 +1,40 @@
-import { lazy, Suspense, useRef } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { AnimatePresence, MotionConfig, motion, useReducedMotionConfig } from 'framer-motion';
-import HomePage from './pages/HomePage';
-import { WalletButton } from './components/WalletButton';
-import { ToastProvider } from './components/ui';
-import { Sky, Sparkle } from './components/dream';
-import { useSlambookAuth } from './hooks/useSlambookAuth';
+import { toast } from 'sonner';
+import { Toaster } from '@/components/ui/sonner';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Logo } from '@/components/brand';
+import { WalletButton } from '@/components/WalletButton';
+import { useSlambookAuth } from '@/hooks/useSlambookAuth';
+import { cn } from '@/lib/utils';
+import HomePage from '@/pages/HomePage';
 
-const DashboardPage = lazy(() => import('./pages/DashboardPage'));
-const AdminPage = lazy(() => import('./pages/AdminPage'));
-const HowPage = lazy(() => import('./pages/HowPage'));
+const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
+const AdminPage = lazy(() => import('@/pages/AdminPage'));
+const HowPage = lazy(() => import('@/pages/HowPage'));
 
-function Nav() {
+function TopBar() {
   const { walletAddress } = useSlambookAuth();
   const { pathname } = useLocation();
   const link = ({ isActive }: { isActive: boolean }) =>
-    `label rounded-full px-3 py-1.5 text-sm transition-colors ${isActive ? 'bg-ink text-cloud' : 'hover:bg-cloud/70'}`;
+    cn('rounded-md px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground', isActive && 'text-foreground font-medium');
   return (
-    <header className="sticky top-3 z-30 mx-3 sm:mx-6">
-      <div className="flex h-16 items-center justify-between gap-3 rounded-full bg-cloud/80 px-4 shadow-[0_12px_30px_-16px_rgb(42_39_102/0.5)] backdrop-blur-md sm:px-6">
-        <Link to="/" className="group flex items-center gap-2" aria-label="Slambook home">
-          <Sparkle className="size-5 text-dream transition-transform duration-500 group-hover:rotate-90" />
-          <span className="pixel text-2xl">slambook</span>
-        </Link>
-        <nav className="flex items-center gap-1 sm:gap-2">
-          <NavLink to="/how" className={(a) => `${link(a)} max-sm:hidden`}>How it pays</NavLink>
-          {walletAddress && <NavLink to="/dashboard" className={(a) => `${link(a)} max-sm:hidden`}>My pages</NavLink>}
-          {pathname !== '/admin' && <WalletButton size="sm" />}
+    <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur-md">
+      <div className="mx-auto flex h-16 max-w-7xl items-center gap-6 px-5 sm:px-8">
+        <Link to="/" aria-label="Slambook home"><Logo /></Link>
+        <nav className="flex items-center gap-1 max-sm:hidden" aria-label="Main">
+          {walletAddress && <NavLink to="/dashboard" className={link}>Dashboard</NavLink>}
+          <NavLink to="/how" className={link}>How it works</NavLink>
         </nav>
+        <div className="ml-auto flex items-center gap-3">
+          <Badge variant="outline" className="gap-1.5 font-normal text-muted-foreground max-md:hidden">
+            <span className="size-1.5 rounded-full bg-settled" aria-hidden />Algorand testnet
+          </Badge>
+          {pathname !== '/admin' && <WalletButton />}
+        </div>
       </div>
     </header>
   );
@@ -35,44 +42,40 @@ function Nav() {
 
 function Footer() {
   return (
-    <footer className="mt-16 flex flex-wrap items-center justify-between gap-3 px-5 pb-8 sm:px-10">
-      <p className="whisper text-xl text-ink-soft">the margins remember you.</p>
-      <nav className="label flex gap-4 text-xs">
-        <Link to="/how" className="hover:underline">How it pays</Link>
-        <Link to="/how#privacy" className="hover:underline">Privacy</Link>
-        <Link to="/admin" className="hover:underline">Review desk</Link>
-      </nav>
+    <footer className="border-t">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-sm text-muted-foreground sm:px-8">
+        <p>Paid in testnet USDC over x402 on Algorand.</p>
+        <nav className="flex gap-5" aria-label="Footer">
+          <Link to="/how" className="hover:text-foreground">How it works</Link>
+          <Link to="/how#privacy" className="hover:text-foreground">Privacy</Link>
+          <Link to="/admin" className="hover:text-foreground">Review desk</Link>
+        </nav>
+      </div>
     </footer>
   );
 }
 
 function NotFound() {
   return (
-    <div className="grid min-h-[60vh] place-items-center px-4 text-center">
-      <div>
-        <p className="pixel text-[clamp(4rem,14vw,10rem)]">no page here</p>
-        <p className="whisper mt-2 text-2xl text-ink-soft">you've been here before.</p>
-        <Link to="/" className="rpg rpg-dream mt-8 text-xl"><span className="cursor" aria-hidden /><span>Go back to the sky</span></Link>
-      </div>
+    <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-start justify-center gap-4 px-5">
+      <p className="num text-sm text-muted-foreground">404</p>
+      <h1 className="display text-5xl">This page doesn't exist.</h1>
+      <Button asChild size="lg"><Link to="/">Back to Slambook</Link></Button>
     </div>
   );
 }
 
-/** Routes cross-fade through a soft blur, like waking from one dream into the next. */
 function Pages() {
   const location = useLocation();
   const reduce = useReducedMotionConfig();
-  const first = useRef(true);
-  const isFirst = first.current;
-  first.current = false;
   return (
     <AnimatePresence mode="wait" initial={false}>
       <motion.div
         key={location.pathname}
-        initial={reduce || isFirst ? false : { opacity: 0, filter: 'blur(12px)', y: 12 }}
-        animate={{ opacity: 1, filter: 'blur(0px)', y: 0 }}
-        exit={reduce ? undefined : { opacity: 0, filter: 'blur(12px)', y: -8 }}
-        transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+        initial={reduce ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={reduce ? undefined : { opacity: 0 }}
+        transition={{ duration: 0.18 }}
       >
         <Suspense fallback={<div className="h-[60vh]" />}>
           <Routes location={location}>
@@ -88,20 +91,31 @@ function Pages() {
   );
 }
 
+/** Wallet errors surface as one toast, wherever they happen. */
+function AuthErrors() {
+  const { authError, clearError } = useSlambookAuth();
+  useEffect(() => {
+    if (!authError) return;
+    toast.error(authError);
+    clearError();
+  }, [authError, clearError]);
+  return null;
+}
+
 export default function App() {
-  const { pathname } = useLocation();
   return (
-    <MotionConfig reducedMotion={import.meta.env.DEV && new URLSearchParams(location.search).has('still') ? 'always' : 'user'}>
-      <ToastProvider>
-        <Sky tone={pathname === '/admin' ? 'dusk' : 'day'} />
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider delayDuration={200}>
         <div className="flex min-h-dvh flex-col">
-          <Nav />
+          <TopBar />
           <main className="flex-1">
             <Pages />
           </main>
           <Footer />
         </div>
-      </ToastProvider>
+        <AuthErrors />
+        <Toaster position="bottom-right" />
+      </TooltipProvider>
     </MotionConfig>
   );
 }
