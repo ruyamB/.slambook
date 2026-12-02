@@ -10,15 +10,14 @@ export type ContributionStatus =
   | 'Rejected'
   | 'PayoutFailed';
 
+/** The marks the visual classifier measures from the photo (0–10 each). */
 export const DIMENSION_LABELS = {
-  dialogue: 'Talks back to the text',
-  insight: 'Insight',
-  presence: 'Personal presence',
-  specificity: 'Specific detail',
+  handwriting: 'Handwriting',
+  effort: 'Amount of marking',
+  margins: 'Margin notes',
+  visualCharacter: 'Colour & doodles',
   temporalDepth: 'Age & layers',
-  visualCharacter: 'Visual character',
-  effort: 'Effort',
-  legibility: 'Legibility',
+  photoQuality: 'Photo quality',
 } as const;
 export type Dimension = keyof typeof DIMENSION_LABELS;
 export type DimensionScores = Partial<Record<Dimension, { score: number | null; reason?: string | null }>>;
@@ -30,7 +29,7 @@ export interface SlambookContribution {
   type: ContributionType;
   annotation: string;
   status: ContributionStatus;
-  /** Final score once approved, otherwise the AI suggestion. */
+  /** Final score once approved, otherwise the measured score. */
   score: number | null;
   aiScore: number | null;
   finalScore: number | null;

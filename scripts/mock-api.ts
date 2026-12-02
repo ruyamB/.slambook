@@ -8,15 +8,16 @@ import express from 'express';
 
 const W = 'DEMO7Q2XKZ3VJ5H6Y4N8M2P7R3S9T5U6W8X4Y2Z3A5B7C9D2E4F6G8H3';
 const dims = (s: number[]) => Object.fromEntries(
-  ['dialogue', 'insight', 'presence', 'specificity', 'temporalDepth', 'visualCharacter', 'effort', 'legibility']
-    .map((k, i) => [k, { score: s[i], reason: `Synthetic reason for ${k}.` }]),
+  ['handwriting', 'effort', 'margins', 'visualCharacter', 'temporalDepth', 'photoQuality']
+    .map((k, i) => [k, { score: s[i], reason: `synthetic measurement for ${k}` }]),
 );
+const features = { handInk: 0.0135, marginInk: 0.0169, colourFamilies: 2, underlines: 1, faintInk: 0.0007, yellowing: 0.45, printRegularity: 0.75, photoQuality: 0.94 };
 const now = Date.now();
 const rows = [
   { id: 'SB-DEMO-0001', title: 'The Great Gatsby', author: 'F. Scott Fitzgerald', type: 'marginalia', status: 'Scoring', aiScore: null, finalScore: null, dims: null },
-  { id: 'SB-DEMO-0002', title: 'Calculus, 3rd ed.', author: 'Spivak', type: 'pages', status: 'In Review', aiScore: 68, finalScore: null, dims: dims([6, 5, 4, 7, 5, 8, 9, 6]) },
-  { id: 'SB-DEMO-0003', title: 'Letters to a Young Poet', author: 'Rilke', type: 'memory', status: 'Paid', aiScore: 79, finalScore: 82, dims: dims([4, 7, 9, 9, 8, 5, 6, 8]), tx: 'DEMOTXID7Q2XKZ3VJ5H6Y4N8M2P7R3S9T5U6W8X4Y2Z3A5B7C9D2E4', reward: '984000' },
-  { id: 'SB-DEMO-0004', title: 'Untitled page', author: 'Unknown', type: 'pages', status: 'Rejected', aiScore: 4, finalScore: null, dims: dims([0, 0, 0, 0, 0, 0, 1, 2]), reject: 'Only printed text on this page, no handwriting.' },
+  { id: 'SB-DEMO-0002', title: 'Calculus, 3rd ed.', author: 'Spivak', type: 'pages', status: 'In Review', aiScore: 68, finalScore: null, dims: dims([5.3, 3.6, 6.9, 8.5, 4.7, 9.4]) },
+  { id: 'SB-DEMO-0003', title: 'Letters to a Young Poet', author: 'Rilke', type: 'memory', status: 'Paid', aiScore: 79, finalScore: 82, dims: dims([7.8, 4.2, 6.1, 5, 8.8, 9]), tx: 'DEMOTXID7Q2XKZ3VJ5H6Y4N8M2P7R3S9T5U6W8X4Y2Z3A5B7C9D2E4', reward: '984000' },
+  { id: 'SB-DEMO-0004', title: 'Untitled page', author: 'Unknown', type: 'pages', status: 'Rejected', aiScore: 4, finalScore: null, dims: dims([0, 0, 0, 0, 0, 9.6]), reject: 'Only printed text on this page, no handwriting.' },
 ].map((r, i) => ({ ...r, submittedAt: new Date(now - i * 86400000).toISOString() }));
 
 const pub = (r: (typeof rows)[number]) => ({
@@ -40,7 +41,7 @@ app.post('/api/users/connect', (_q, s) => s.json({ success: true }));
 app.post('/api/admin/auth', (_q, s) => s.json({ success: true, token: 'demo' }));
 app.get('/api/admin/contributions', (_q, s) => s.json({
   success: true,
-  contributions: rows.map((r) => ({ ...pub(r), aiScoring: r.dims ? { model: 'demo', transcript: '"yes!! this is what dad meant in \'98" (synthetic)', description: 'Blue ballpoint in the right margin, one underline.', dimensions: r.dims, flags: r.id === 'SB-DEMO-0002' ? ['low_confidence'] : [] } : null, scoringError: null, payoutError: null })),
+  contributions: rows.map((r) => ({ ...pub(r), aiScoring: r.dims ? { model: 'visual-v1 (hand-tuned) · synthetic', dimensions: r.dims, features, flags: r.id === 'SB-DEMO-0002' ? ['low_confidence'] : [] } : null, meaningAdjust: r.id === 'SB-DEMO-0003' ? 6 : null, scoringError: null, payoutError: null })),
   counts: rows.reduce((a: Record<string, number>, r) => ({ ...a, [r.status]: (a[r.status] ?? 0) + 1 }), {}),
   reward: { usdcPerPoint: 0.01, multipliers: { pages: 1, marginalia: 1.45, memory: 1.2 } },
   treasury: { address: W, network: 'algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe' },

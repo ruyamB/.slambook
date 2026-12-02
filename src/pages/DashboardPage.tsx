@@ -139,7 +139,7 @@ function Uploader() {
     const created = await uploadPage({ type, file, title: title.trim() || undefined, author: author.trim() || undefined });
     setBusy(false);
     if (created) {
-      toast('Your page drifted in. An eye is reading it now.');
+      toast('Your page drifted in and was measured. A person reads it next.');
       reset();
     }
   };
@@ -292,7 +292,7 @@ function PageMemory({ c, i }: { c: SlambookContribution; i: number }) {
           {showScore ? (
             <motion.div initial={{ filter: 'blur(8px)' }} animate={{ filter: 'blur(0px)' }} transition={{ duration: 1 }}>
               <p className="pixel num text-5xl leading-none">{c.score}<span className="text-lg">/100</span></p>
-              <p className="label text-[0.65rem] text-ink-soft">{c.finalScore === null ? 'ai estimate' : 'final score'}</p>
+              <p className="label text-[0.65rem] text-ink-soft">{c.finalScore === null ? 'measured' : 'final score'}</p>
             </motion.div>
           ) : (
             <p className="whisper text-lg text-ink-soft">{c.status === 'Scoring' ? 'an eye is reading your page…' : ''}</p>

@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>slambook: then and now</title>
+<style>
+  @font-face { font-family: 'Pixelify'; src: url(fonts/pixelify-sans-latin-wght-normal.woff2) format('woff2'); font-weight: 400 700; }
+  @font-face { font-family: 'Rounded'; src: url(fonts/m-plus-rounded-1c-latin-400-normal.woff2) format('woff2'); font-weight: 400; }
+  @font-face { font-family: 'Rounded'; src: url(fonts/m-plus-rounded-1c-latin-800-normal.woff2) format('woff2'); font-weight: 800; }
+  @font-face { font-family: 'Whisper'; src: url(fonts/instrument-serif-latin-400-italic.woff2) format('woff2'); font-style: italic; }
+  @font-face { font-family: 'Hand'; src: url(fonts/nanum-pen-script-latin-400-normal.woff2) format('woff2'); }
+
+  :root {
+    --sky: #a8c8ee; --sky-deep: #86aee3; --lavender: #cfc3f2; --haze: #e6ecfb; --cloud: #fbfbff;
+    --ink: #2a2766; --ink-soft: #4d4a8a; --mint: #c4ecda; --peach: #f9cdbd; --dream: #ff5fa8; --dream-deep: #d93a85; --dusk: #3b3577;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; color: var(--ink); font-family: 'Rounded', sans-serif; }
+  .abs { position: absolute; }
+  .pixel { font-family: 'Pixelify', sans-serif; font-weight: 400; text-transform: lowercase; letter-spacing: 0.01em; line-height: 0.95; }
+  .whisper { font-family: 'Whisper', serif; font-style: italic; }
+  .hand { font-family: 'Hand', cursive; }
+  .label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.12em; font-size: 22px; }
+
+  #sky { inset: 0; background: linear-gradient(180deg, #9fc2ec 0%, #b9c8f1 48%, #d8cdf3 100%); }
+  #sun { width: 900px; height: 900px; right: -120px; top: -380px; border-radius: 50%;
+         background: radial-gradient(circle, rgb(255 250 225 / 0.85), rgb(255 240 220 / 0) 65%); }
+  #clouds { inset: 0; }
+  #clouds svg { position: absolute; }
+  #dusk { inset: 0; background: radial-gradient(ellipse at 50% 40%, #4a4390, #241f55 80%); opacity: 0; }
+  #grain { inset: 0; opacity: 0.08; mix-blend-mode: multiply; pointer-events: none; }
+
+  .scene { inset: 0; opacity: 0; }
+  .center { left: 0; right: 0; text-align: center; }
+
+  .polaroid { background: var(--cloud); padding: 18px 18px 70px; border-radius: 6px;
+              box-shadow: 0 40px 80px -30px rgb(42 39 102 / 0.55), 0 0 0 1px rgb(42 39 102 / 0.08); }
+  .polaroid img { display: block; width: 100%; border-radius: 2px; }
+  .polaroid .cap { position: absolute; left: 0; right: 0; bottom: 14px; text-align: center; font-size: 44px; color: var(--ink); }
+
+  .rpgbox { background: var(--cloud); border: 4px solid var(--ink); border-radius: 14px; padding: 26px 34px;
+            box-shadow: inset 0 0 0 3px var(--cloud), inset 0 0 0 6px rgb(42 39 102 / 0.18), 0 24px 50px -24px rgb(42 39 102 / 0.6); }
+  .cursor { display: inline-block; width: 0.55em; height: 0.65em; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); margin-right: 0.45em; }
+
+  .problem { width: 1180px; left: 370px; display: flex; gap: 28px; align-items: flex-start; }
+  .problem .x { flex: none; width: 64px; height: 64px; border-radius: 12px; background: #3a3757; color: #fbfbff;
+                display: grid; place-items: center; font-family: 'Pixelify'; font-size: 54px; line-height: 1; }
+  .problem h3 { font-family: 'Pixelify'; font-weight: 400; font-size: 58px; line-height: 1; text-transform: lowercase; min-height: 58px; }
+  .problem p { margin-top: 10px; font-size: 28px; color: var(--ink-soft); min-height: 34px; }
+
+  .paper { background: #fff6c4; border-radius: 6px; box-shadow: 0 40px 80px -30px rgb(42 39 102 / 0.55);
+           background-image: repeating-linear-gradient(180deg, transparent 0 51px, rgb(120 140 200 / 0.28) 51px 53px);
+           border-left: 6px double rgb(217 58 133 / 0.45); }
+  .mark { display: grid; grid-template-columns: 340px 1fr 90px; align-items: center; height: 53px; font-size: 30px; font-weight: 800; }
+  .pips { display: flex; gap: 6px; }
+  .pip { width: 16px; height: 26px; border-radius: 3px; background: rgb(42 39 102 / 0.14); }
+  .pip.on { background: var(--ink); }
+
+  .flow { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 30px; }
+  .flowline { display: flex; align-items: center; gap: 22px; height: 82px; opacity: 0; }
+  .tag { font-family: 'Rounded'; font-weight: 800; font-size: 22px; letter-spacing: 0.08em; padding: 8px 14px; border-radius: 999px; border: 3px solid var(--ink); background: var(--cloud); white-space: nowrap; }
+  .tag.pink { background: var(--dream); }
+  .tag.mint { background: var(--mint); }
+  .stamp { border: 6px solid var(--dream-deep); color: var(--dream-deep); border-radius: 18px; padding: 14px 28px; font-family: 'Pixelify'; font-size: 54px; text-transform: lowercase; transform-origin: center; background: rgb(251 251 255 / 0.85); }
+
+  .shot { border-radius: 14px; overflow: hidden; box-shadow: 0 50px 100px -40px rgb(42 39 102 / 0.7), 0 0 0 4px var(--cloud); }
+  .shot img { display: block; width: 100%; }
+  .swatch { width: 74px; height: 74px; border-radius: 50%; border: 4px solid var(--cloud); box-shadow: 0 10px 20px -10px rgb(42 39 102 / 0.6); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="sky" class="abs"></div>
+  <div id="sun" class="abs"></div>
+  <div id="clouds" class="abs"></div>
+
+  <!-- 1 · the idea -->
+  <section id="s1" class="scene abs">
+    <div id="s1-pol" class="polaroid abs" style="left:250px; top:200px; width:760px;">
+      <img src="shots/old-landing.png" alt="">
+      <div class="cap hand">innofusion · 23 aug</div>
+    </div>
+    <div class="abs" style="left:1080px; top:330px;">
+      <p id="s1-kick" class="label" style="color:var(--ink-soft)">where it started</p>
+      <h1 id="s1-title" class="pixel" style="font-size:168px; margin-top:20px">slambook</h1>
+      <p id="s1-sub" class="whisper" style="font-size:66px; margin-top:16px; color:var(--ink-soft)">get paid for your scribbles.</p>
+      <p id="s1-note" style="font-size:30px; margin-top:34px; max-width:640px">the idea was solid.</p>
+    </div>
+  </section>
+
+  <!-- 2 · the problems -->
+  <section id="s2" class="scene abs">
+    <p id="s2-kick" class="abs center whisper" style="top:95px; font-size:60px; color:var(--ink)">but the problems were evident.</p>
+    <div id="p1" class="problem rpgbox abs" style="top:260px"><div class="x">×</div><div><h3></h3><p></p></div></div>
+    <div id="p2" class="problem rpgbox abs" style="top:500px"><div class="x">×</div><div><h3></h3><p></p></div></div>
+    <div id="p3" class="problem rpgbox abs" style="top:740px"><div class="x">×</div><div><h3></h3><p></p></div></div>
+  </section>
+
+  <!-- 3 · but now -->
+  <section id="s3" class="scene abs">
+    <h2 id="s3-title" class="abs center pixel" style="top:360px; font-size:260px; color:var(--ink)">but now<span style="color:var(--dream)">.</span></h2>
+    <p id="s3-sub" class="abs center whisper" style="top:680px; font-size:64px; color:var(--ink-soft)">slambook got rebuilt. finally solid.</p>
+  </section>
+
+  <!-- 4a · yellow paper -->
+  <section id="s4a" class="scene abs">
+    <p class="abs label" style="left:150px; top:110px; color:var(--dream-deep)">fix 01 · the rating</p>
+    <h2 class="abs pixel" style="left:150px; top:150px; font-size:120px">the yellow paper</h2>
+    <p class="abs whisper" style="left:156px; top:278px; font-size:50px; color:var(--ink-soft)">every point, written down.</p>
+    <div id="paper" class="paper abs" style="left:150px; top:380px; width:940px; height:600px; padding:40px 44px 0 54px;">
+      <div class="mark" style="font-size:22px; color:var(--ink-soft); letter-spacing:.1em; height:40px"><span>MARK</span><span>WEIGHT · MARGIN NOTES</span><span></span></div>
+      <div id="marks"></div>
+    </div>
+    <div class="abs rpgbox" style="left:1180px; top:380px; width:600px; height:600px; text-align:center; padding-top:46px">
+      <p class="label" style="color:var(--ink-soft)">measured from the photo · no ai</p>
+      <p id="score" class="pixel" style="font-size:250px; margin-top:20px">0</p>
+      <p class="label" style="color:var(--ink-soft); margin-top:-6px">/ 100 · a person adds meaning</p>
+      <p id="formula" style="font-size:34px; font-weight:800; margin-top:44px">× 0.01 × 1.45 margin notes</p>
+      <p id="payout" class="pixel" style="font-size:92px; color:var(--dream-deep); margin-top:18px">= 1.189 usdc</p>
+    </div>
+  </section>
+
+  <!-- 4b · signed x402 -->
+  <section id="s4b" class="scene abs">
+    <p class="abs label" style="left:150px; top:110px; color:var(--dream-deep)">fix 02 · the payment</p>
+    <h2 class="abs pixel" style="left:150px; top:150px; font-size:120px">x402, signed for real</h2>
+    <p class="abs whisper" style="left:156px; top:278px; font-size:50px; color:var(--ink-soft)">no hand-rolled headers. the facilitator settles it.</p>
+    <div class="abs rpgbox flow" style="left:150px; top:380px; width:1620px; height:560px; padding:34px 46px;">
+      <div class="flowline"><span class="tag">treasury</span><span>GET /api/x402/rewards/SB-…</span></div>
+      <div class="flowline"><span class="tag pink">402</span><span>PAYMENT-REQUIRED · payTo = reader · 0.05 USDC</span></div>
+      <div class="flowline"><span class="tag">treasury signs</span><span>retry with PAYMENT-SIGNATURE</span></div>
+      <div class="flowline"><span class="tag mint">facilitator</span><span>GoPlausible verifies + settles on Algorand · pays the fee</span></div>
+      <div class="flowline"><span class="tag pink">200</span><span>PAYMENT-RESPONSE · tx OMRVIPIXFPECBNWOCQVUU5EXGS…</span></div>
+      <div id="stamp" class="stamp abs" style="right:60px; top:40px; opacity:0">settled ✓</div>
+    </div>
+  </section>
+
+  <!-- 4c · settlement timer -->
+  <section id="s4c" class="scene abs">
+    <p class="abs label" style="left:150px; top:110px; color:var(--dream-deep)">fix 03 · the flow</p>
+    <h2 class="abs pixel" style="left:150px; top:150px; font-size:120px">approve. it pays.</h2>
+    <p class="abs whisper" style="left:156px; top:278px; font-size:50px; color:var(--ink-soft)">one click from the review desk to the chain.</p>
+    <div class="abs rpgbox" style="left:150px; top:390px; width:1000px; height:560px; text-align:center; padding-top:60px">
+      <p class="label" style="color:var(--ink-soft)">402 → signature → settle → receipt</p>
+      <p id="timer" class="pixel" style="font-size:300px; margin-top:24px">0.00<span style="font-size:140px">s</span></p>
+      <p style="font-size:30px; margin-top:12px; font-weight:800">measured on algorand testnet · 2 dec 2026</p>
+    </div>
+    <div class="abs" style="left:1230px; top:400px; width:560px;">
+      <p class="label" style="color:var(--ink-soft)">real receipts</p>
+      <div id="r1" class="rpgbox" style="margin-top:18px; padding:22px 26px">
+        <p style="font-size:26px; font-weight:800">0.05 USDC · treasury → reader</p>
+        <p style="font-family:Consolas,monospace; font-size:22px; margin-top:8px; color:var(--ink-soft)">OMRVIPIXFPECBNWOCQVUU5EXGS…</p>
+      </div>
+      <div id="r2" class="rpgbox" style="margin-top:22px; padding:22px 26px">
+        <p style="font-size:26px; font-weight:800">0.10 USDC · treasury → reader</p>
+        <p style="font-family:Consolas,monospace; font-size:22px; margin-top:8px; color:var(--ink-soft)">GQ7A4H53LA5NIKFWQLHR4SKPVV…</p>
+      </div>
+      <p id="r3" class="whisper" style="font-size:40px; margin-top:26px">gasless for everyone. on lora, forever.</p>
+    </div>
+  </section>
+
+  <!-- 5 · rebrand -->
+  <section id="s5" class="scene abs">
+    <p id="s5-kick" class="abs label" style="left:150px; top:100px; color:var(--dream-deep)">the rework</p>
+    <h2 id="s5-title" class="abs pixel" style="left:150px; top:140px; font-size:120px">from paper to dreamcore</h2>
+    <div id="old" class="shot abs" style="left:310px; top:300px; width:1300px;"><img src="shots/old-landing.png" alt=""></div>
+    <p id="old-cap" class="abs label" style="left:310px; top:1040px; color:var(--ink-soft)">before · jargon, beige, eight clicks to start</p>
+    <div id="n1" class="shot abs" style="width:820px;"><img src="shots/new-landing.png" alt=""></div>
+    <div id="n2" class="shot abs" style="width:560px;"><img src="shots/new-dashboard.png" alt=""></div>
+    <div id="n3" class="shot abs" style="width:520px;"><img src="shots/new-admin.png" alt=""></div>
+    <div id="brand" class="abs" style="left:150px; top:300px; width:580px;">
+      <p class="label" style="color:var(--ink-soft)">after</p>
+      <p class="pixel" style="font-size:64px; margin-top:16px">pixelify sans</p>
+      <p class="whisper" style="font-size:52px; margin-top:6px">instrument serif</p>
+      <p class="hand" style="font-size:60px; margin-top:2px">nanum pen script</p>
+      <div style="display:flex; gap:14px; margin-top:28px">
+        <div class="swatch" style="background:var(--sky)"></div><div class="swatch" style="background:var(--lavender)"></div>
+        <div class="swatch" style="background:var(--cloud)"></div><div class="swatch" style="background:var(--dream)"></div>
+        <div class="swatch" style="background:var(--ink)"></div><div class="swatch" style="background:var(--mint)"></div>
+      </div>
+      <p style="font-size:30px; margin-top:34px; line-height:1.45">sky descent landing · cloud-door uploads · rpg buttons · a review desk with ±1 steppers · fluid motion</p>
+    </div>
+  </section>
+
+  <div id="dusk" class="abs"></div>
+
+  <!-- 6 · why -->
+  <section id="s6" class="scene abs" style="color:var(--cloud)">
+    <p id="s6-kick" class="abs center label" style="top:200px; color:#cfc3f2">why slambook exists</p>
+    <p id="s6-a" class="abs whisper" style="left:260px; right:260px; top:290px; text-align:center; font-size:82px; line-height:1.12">ai labs bought real books, cut them apart and scanned them to train models.</p>
+    <p id="s6-b" class="abs pixel" style="left:200px; right:200px; top:650px; text-align:center; font-size:96px; line-height:1.05; color:var(--dream)">slambook pays people for what they wrote in theirs.</p>
+  </section>
+
+  <!-- 7 · end card -->
+  <section id="s7" class="scene abs">
+    <div id="s7-mark" class="abs center" style="top:250px; display:flex; justify-content:center; align-items:center; gap:30px">
+      <svg viewBox="0 0 24 24" width="120" height="120"><path d="M12 0 C13 8 16 11 24 12 C16 13 13 16 12 24 C11 16 8 13 0 12 C8 11 11 8 12 0 Z" fill="#ff5fa8"/></svg>
+      <span class="pixel" style="font-size:200px">slambook</span>
+    </div>
+    <p id="s7-sub" class="abs center whisper" style="top:530px; font-size:80px">your scribbles are worth something.</p>
+    <p id="s7-url" class="abs center label" style="top:690px; font-size:34px; color:var(--ink-soft)">github.com/ruyamB/.slambook</p>
+    <p id="s7-meta" class="abs center" style="top:760px; font-size:28px; color:var(--ink-soft)">measured scoring · x402 v2 · algorand · usdc</p>
+  </section>
+
+  <svg id="grain" class="abs" width="1920" height="1080"><filter id="gn"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7"/></filter><rect width="100%" height="100%" filter="url(#gn)"/></svg>
+</div>
+
+<script>
+const DURATION = 56;
+const $ = (s) => document.querySelector(s);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const easeOut = (p) => 1 - Math.pow(1 - p, 3);
+const easeInOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+/** 0→1 over [a,b], eased. */
+const seg = (t, a, b, e = easeOut) => e(clamp((t - a) / (b - a)));
+/** Scene visibility: fades in over `fi` from a, out over `fo` before b. */
+const win = (t, a, b, fi = 0.6, fo = 0.6) => Math.min(seg(t, a, a + fi, easeInOut), 1 - seg(t, b - fo, b, easeInOut));
+const typeText = (el, text, p) => { el.textContent = text.slice(0, Math.round(text.length * clamp(p))); };
+
+// ── clouds ───────────────────────────────────────────────
+const SHAPES = [
+  [[60, 70, 60, 34], [110, 52, 52, 40], [160, 66, 58, 32], [118, 84, 96, 26]],
+  [[50, 66, 44, 26], [92, 50, 46, 36], [140, 58, 40, 30], [180, 70, 40, 22], [112, 80, 90, 22]],
+  [[70, 60, 70, 30], [130, 46, 50, 34], [170, 64, 46, 24], [116, 78, 104, 22]],
+];
+const CLOUDS = [
+  { x: -80, y: 40, w: 560, s: 0, v: 9, o: 0.95 }, { x: 640, y: 10, w: 460, s: 1, v: 6, o: 0.8 },
+  { x: 1380, y: 60, w: 620, s: 2, v: 11, o: 0.95 }, { x: 160, y: 430, w: 380, s: 1, v: 14, o: 0.7 },
+  { x: 1500, y: 440, w: 420, s: 0, v: 8, o: 0.7 }, { x: -160, y: 820, w: 760, s: 2, v: 7, o: 1 },
+  { x: 560, y: 880, w: 820, s: 0, v: 10, o: 1 }, { x: 1300, y: 830, w: 800, s: 1, v: 5, o: 1 },
+];
+const cloudEls = CLOUDS.map((c, i) => {
+  const svg = `<svg viewBox="0 0 230 120" width="${c.w}" height="${c.w * 120 / 230}" style="opacity:${c.o}">
+    <defs><filter id="cf${i}" x="-20%" y="-30%" width="140%" height="160%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="${c.s + 3}" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="9"/><feGaussianBlur stdDeviation="2.2"/></filter>
+      <linearGradient id="cg${i}" x1="0" y1="0" x2="0" y2="1"><stop offset="0.45" stop-color="#fff"/><stop offset="1" stop-color="#e7e4fb"/></linearGradient></defs>
+    <g filter="url(#cf${i})" fill="url(#cg${i})">${SHAPES[c.s].map(([cx, cy, rx, ry]) => `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"/>`).join('')}</g></svg>`;
+  $('#clouds').insertAdjacentHTML('beforeend', svg);
+  return $('#clouds').lastElementChild;
+});
+
+// ── marks on the yellow paper ────────────────────────────
+const MARKS = [['handwriting', 30], ['margin notes', 30], ['amount of marking', 20], ['colour & doodles', 10], ['age & layers', 10], ['photo quality', null], ['meaning (a person)', 'pm']];
+$('#marks').innerHTML = MARKS.map(([n, w]) => `<div class="mark"><span>${n}</span><span class="pips">${
+  w === 'pm' ? '<span style="font-size:22px;color:var(--dream-deep);letter-spacing:.08em">± 20 POINTS</span>'
+  : w === null ? '<span style="font-size:22px;color:var(--ink-soft);letter-spacing:.08em">SCALES CONFIDENCE</span>'
+  : Array.from({ length: 10 }, (_, i) => `<span class="pip${i < w / 10 ? ' on' : ''}"></span>`).join('')}</span><span style="text-align:right">${typeof w === 'number' ? w + '%' : ''}</span></div>`).join('');
+const markRows = [...document.querySelectorAll('#marks .mark')];
+
+const PROBLEMS = [
+  ['the rating was ominous.', 'one black-box number. nobody could say why.'],
+  ['x402 was hand-rolled.', 'a tx id pasted in a header. the facilitator never saw it.'],
+  ['every step waited on a human.', 'score, term sheet, approve, pay. all by hand.'],
+];
+const flowLines = [...document.querySelectorAll('.flowline')];
+
+function show(el, alpha, dy = 0, extra = '') {
+  el.style.opacity = alpha;
+  el.style.transform = `translateY(${dy}px) ${extra}`;
+}
+
+function seek(t) {
+  // sky mood: grey while the problems play, dusk for the "why"
+  const grey = Math.min(seg(t, 5, 6.2, easeInOut), 1 - seg(t, 15, 17.2, easeInOut));
+  const mood = `saturate(${1 - grey * 0.85}) brightness(${1 - grey * 0.18}) contrast(${1 - grey * 0.08})`;
+  for (const id of ['#sky', '#sun', '#clouds']) $(id).style.filter = mood;
+  $('#dusk').style.opacity = Math.min(seg(t, 45.6, 46.8, easeInOut), 1 - seg(t, 51.6, 52.8, easeInOut)) * 0.96;
+
+  // clouds drift left; they part for "but now", then drift back
+  const part = Math.min(seg(t, 15, 17, easeInOut), 1 - seg(t, 18, 23, easeInOut));
+  CLOUDS.forEach((c, i) => {
+    let x = c.x - t * c.v;
+    const away = (c.x + c.w / 2 < 960 ? -1 : 1) * part * 700;
+    if (x + c.w < -40) x += 1920 + c.w;
+    cloudEls[i].style.left = `${x + away}px`;
+    cloudEls[i].style.top = `${c.y + Math.sin(t * 0.6 + i) * 6 + (c.y > 600 ? part * 160 : -part * 120)}px`;
+  });
+
+  // 1 · the idea (0–5)
+  const a1 = win(t, 0, 5, 0.01, 0.6);
+  $('#s1').style.opacity = a1;
+  show($('#s1-pol'), seg(t, 0.2, 1.2), (1 - seg(t, 0.2, 1.6)) * 120, `rotate(${-4 + seg(t, 0.2, 1.6) * 1.5}deg)`);
+  show($('#s1-kick'), seg(t, 0.8, 1.4), (1 - seg(t, 0.8, 1.6)) * 20);
+  show($('#s1-title'), seg(t, 1.0, 1.8), (1 - seg(t, 1.0, 2.0)) * 40);
+  show($('#s1-sub'), seg(t, 1.8, 2.6), (1 - seg(t, 1.8, 2.8)) * 24);
+  show($('#s1-note'), seg(t, 3.0, 3.6), 0);
+
+  // 2 · problems (5–15)
+  $('#s2').style.opacity = win(t, 5, 15, 0.6, 0.7);
+  show($('#s2-kick'), seg(t, 5.3, 6.1), (1 - seg(t, 5.3, 6.3)) * 20);
+  PROBLEMS.forEach(([h, p], i) => {
+    const start = 6.3 + i * 2.4;
+    const box = $(`#p${i + 1}`);
+    const glitch = t > start && t < start + 0.35 ? Math.sin(t * 157) * 10 : 0;
+    show(box, seg(t, start, start + 0.35), (1 - seg(t, start, start + 0.5)) * 50, `translateX(${glitch}px)`);
+    box.style.textShadow = glitch ? '4px 0 #ff5fa8, -4px 0 #86aee3' : 'none';
+    typeText(box.querySelector('h3'), h, (t - start - 0.2) / 0.9);
+    typeText(box.querySelector('p'), p, (t - start - 1.1) / 1.1);
+  });
+
+  // 3 · but now (15–18)
+  $('#s3').style.opacity = win(t, 15.2, 18.2, 0.5, 0.5);
+  show($('#s3-title'), seg(t, 15.6, 16.4), 0, `scale(${0.85 + 0.15 * seg(t, 15.6, 16.6)})`);
+  show($('#s3-sub'), seg(t, 16.4, 17.0), (1 - seg(t, 16.4, 17.2)) * 20);
+
+  // 4a · yellow paper (18–23.6)
+  $('#s4a').style.opacity = win(t, 18, 23.6, 0.5, 0.5);
+  show($('#paper'), seg(t, 18.2, 18.9), (1 - seg(t, 18.2, 19.1)) * 60, `rotate(${-1.2 + seg(t, 18.2, 19.1) * 0.6}deg)`);
+  markRows.forEach((r, i) => show(r, seg(t, 18.7 + i * 0.16, 19.1 + i * 0.16), (1 - seg(t, 18.7 + i * 0.16, 19.2 + i * 0.16)) * 12));
+  $('#score').textContent = Math.round(82 * seg(t, 19.4, 21.2));
+  show($('#formula'), seg(t, 21.3, 21.8), (1 - seg(t, 21.3, 21.9)) * 16);
+  show($('#payout'), seg(t, 21.8, 22.3), 0, `scale(${0.8 + 0.2 * seg(t, 21.8, 22.5)})`);
+
+  // 4b · signed x402 (23.6–29)
+  $('#s4b').style.opacity = win(t, 23.6, 29, 0.5, 0.5);
+  flowLines.forEach((l, i) => show(l, seg(t, 24.1 + i * 0.6, 24.5 + i * 0.6), 0, `translateX(${(1 - seg(t, 24.1 + i * 0.6, 24.6 + i * 0.6)) * -40}px)`));
+  const st = seg(t, 27.4, 27.75, (p) => p);
+  $('#stamp').style.opacity = st;
+  $('#stamp').style.transform = `rotate(-8deg) scale(${1.8 - 0.8 * easeOut(st)})`;
+
+  // 4c · settlement timer (29–34)
+  $('#s4c').style.opacity = win(t, 29, 34, 0.5, 0.6);
+  const run = clamp((t - 29.6) / 2.2);
+  $('#timer').firstChild.textContent = (6.39 * easeOut(run)).toFixed(2);
+  $('#timer').style.color = run >= 1 ? 'var(--dream-deep)' : 'var(--ink)';
+  show($('#r1'), seg(t, 30.4, 30.9), (1 - seg(t, 30.4, 31)) * 30);
+  show($('#r2'), seg(t, 30.8, 31.3), (1 - seg(t, 30.8, 31.4)) * 30);
+  show($('#r3'), seg(t, 31.8, 32.4), 0);
+
+  // 5 · rebrand (34–46)
+  $('#s5').style.opacity = win(t, 34, 46, 0.5, 0.6);
+  const dissolve = seg(t, 37.2, 38.6, easeInOut);
+  $('#old').style.opacity = 1 - dissolve;
+  $('#old').style.filter = `blur(${dissolve * 24}px) sepia(${0.15})`;
+  $('#old').style.transform = `scale(${1 - dissolve * 0.08}) translateY(${(1 - seg(t, 34.2, 35.2)) * 40}px)`;
+  $('#old-cap').style.opacity = Math.min(seg(t, 34.8, 35.4), 1 - dissolve);
+  const fan = (el, a, x0, y0, x1, y1, r, w) => {
+    const p = seg(t, a, a + 1.1);
+    el.style.left = `${x0 + (x1 - x0) * p}px`;
+    el.style.top = `${y0 + (y1 - y0) * p + Math.sin(t * 0.8 + a) * 6}px`;
+    el.style.opacity = seg(t, a, a + 0.5);
+    el.style.filter = `blur(${(1 - seg(t, a, a + 0.6)) * 18}px)`;
+    el.style.transform = `rotate(${r * p}deg) scale(${0.92 + 0.08 * p})`;
+  };
+  fan($('#n1'), 38.0, 560, 300, 960, 290, -2);
+  fan($('#n2'), 39.6, 1400, 760, 1250, 640, 4);
+  fan($('#n3'), 40.3, 700, 760, 790, 700, -4);
+  $('#n1').style.zIndex = 1; $('#n3').style.zIndex = 2; $('#n2').style.zIndex = 3;
+  show($('#brand'), seg(t, 41.4, 42.2), (1 - seg(t, 41.4, 42.4)) * 30);
+
+  // 6 · why (46–52)
+  $('#s6').style.opacity = win(t, 46.2, 52.4, 0.6, 0.6);
+  show($('#s6-kick'), seg(t, 46.6, 47.2), 0);
+  show($('#s6-a'), seg(t, 47.0, 48.0), (1 - seg(t, 47.0, 48.2)) * 30);
+  show($('#s6-b'), seg(t, 49.0, 49.9), (1 - seg(t, 49.0, 50.1)) * 30);
+
+  // 7 · end card (52–56)
+  $('#s7').style.opacity = win(t, 52.4, 56.01, 0.6, 0.01);
+  show($('#s7-mark'), seg(t, 52.7, 53.5), 0, `scale(${0.9 + 0.1 * seg(t, 52.7, 53.7)})`);
+  $('#s7-mark').querySelector('svg').style.transform = `rotate(${t * 40}deg)`;
+  show($('#s7-sub'), seg(t, 53.4, 54.1), (1 - seg(t, 53.4, 54.2)) * 20);
+  show($('#s7-url'), seg(t, 54.0, 54.5), 0);
+  show($('#s7-meta'), seg(t, 54.3, 54.8), 0);
+}
+
+window.DURATION = DURATION;
+window.seek = seek;
+window.ready = Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => {}))]);
+seek(Number(new URLSearchParams(location.search).get('t') ?? 0));
+</script>
+</body>
+</html>

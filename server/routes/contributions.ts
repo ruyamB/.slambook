@@ -4,7 +4,7 @@ import multer from 'multer';
 import { query, withTransaction } from '../db/index';
 import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
 import { contributionTypeSchema, ALGORAND_ADDRESS } from '../validation';
-import { dispatchScoring } from '../services/scorer';
+import { scoreContribution } from '../services/scorer';
 import { z } from 'zod';
 
 const router = Router();
@@ -78,8 +78,8 @@ const uploadFieldsSchema = z.object({
 
 /**
  * POST /api/contributions  (wallet auth; multipart: image, type, title?, author?)
- * Stores the photo and queues it for the open-model scorer. The wallet address
- * comes only from the verified signature.
+ * Stores the photo and scores it right away with the visual classifier. The
+ * wallet address comes only from the verified signature.
  */
 router.post('/', requireWalletAuth, (req, res, next) => {
   upload.single('image')(req, res, (err: unknown) => {
@@ -123,9 +123,9 @@ router.post('/', requireWalletAuth, (req, res, next) => {
       );
     });
 
-    const dispatched = await dispatchScoring(contribId);
+    const scored = await scoreContribution(contribId);
     const row = await query(`${CONTRIBUTION_SELECT} WHERE id = $1`, [contribId]);
-    return res.status(201).json({ success: true, queued: dispatched.ok, contribution: row.rows[0] });
+    return res.status(201).json({ success: true, scored: scored.ok, contribution: row.rows[0] });
   } catch (error) {
     console.error('[upload] failed:', error);
     return res.status(500).json({ error: 'Failed to save your upload' });

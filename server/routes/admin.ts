@@ -6,7 +6,8 @@ import { issueAdminToken, requireAdmin, type AdminRequest } from '../middleware/
 import { getTreasury, PAYOUT_NETWORK } from '../config/chain';
 import { computeReward, usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward';
 import { runPayout } from '../services/payout/index';
-import { dispatchScoring } from '../services/scorer';
+import { scoreContribution, recordTrainingExample } from '../services/scorer';
+import { applyMeaning, MEANING_RANGE } from '../services/rubric';
 
 const router = Router();
 
@@ -54,6 +55,7 @@ const ADMIN_SELECT = `
     c.status,
     c.ai_score as "aiScore",
     c.final_score as "finalScore",
+    c.meaning_adjust as "meaningAdjust",
     c.ai_scoring as "aiScoring",
     c.scoring_error as "scoringError",
     c.scoring_attempts as "scoringAttempts",
@@ -107,20 +109,28 @@ router.get('/contributions/:id/image', async (req: Request, res: Response) => {
 });
 
 /**
- * POST /api/admin/contributions/:id/approve  { finalScore }
- * Locks in the admin's score (AI suggestion, possibly raised or lowered) and pays
- * the reward from the treasury through x402.
+ * POST /api/admin/contributions/:id/approve  { visualScore, meaningAdjust? }
+ * The reviewer keeps or corrects the measured score (visualScore) and adds a
+ * meaning adjustment of −20…+20 for what pixels can't show. Final score =
+ * visual + meaning, clamped to 0–100. Pays the reward through x402 and logs the
+ * decision as a training example. The older { finalScore } body still works.
  */
+const approveSchema = z.union([
+  z.object({ visualScore: z.number().int().min(0).max(100), meaningAdjust: z.number().int().min(-MEANING_RANGE).max(MEANING_RANGE).default(0) }),
+  z.object({ finalScore: z.number().int().min(0).max(100) }),
+]);
 router.post('/contributions/:id/approve', async (req: AdminRequest, res: Response) => {
-  const data = parseBody(z.object({ finalScore: z.number().int().min(0).max(100) }), req, res) as { finalScore: number } | null;
-  if (!data) return;
+  const body = parseBody(approveSchema, req, res) as { visualScore: number; meaningAdjust: number } | { finalScore: number } | null;
+  if (!body) return;
+  const meaningAdjust = 'visualScore' in body ? body.meaningAdjust : 0;
+  const data = { finalScore: 'visualScore' in body ? applyMeaning(body.visualScore, body.meaningAdjust) : body.finalScore };
   try {
     const updated = await query(
       `UPDATE contributions
-          SET status = 'Approved', final_score = $2, rarity_score = $2, reviewed_at = NOW(), updated_at = NOW()
+          SET status = 'Approved', final_score = $2, rarity_score = $2, meaning_adjust = $3, reviewed_at = NOW(), updated_at = NOW()
         WHERE id = $1 AND status = 'In Review'
         RETURNING ai_score, type`,
-      [req.params.id, data.finalScore],
+      [req.params.id, data.finalScore, meaningAdjust],
     );
     if (updated.rowCount === 0) return res.status(409).json({ error: 'Only contributions in review can be approved' });
 
@@ -129,8 +139,9 @@ router.post('/contributions/:id/approve', async (req: AdminRequest, res: Respons
     await query(
       `INSERT INTO validator_audits (contribution_id, agent_id, score, findings, consensus_reached)
        VALUES ($1, 'admin-review', $2, $3::jsonb, true)`,
-      [req.params.id, data.finalScore, JSON.stringify({ aiScore, finalScore: data.finalScore, delta: aiScore === null ? null : data.finalScore - aiScore, rewardBaseUnits: reward.baseUnits })],
+      [req.params.id, data.finalScore, JSON.stringify({ aiScore, finalScore: data.finalScore, meaningAdjust, delta: aiScore === null ? null : data.finalScore - aiScore, rewardBaseUnits: reward.baseUnits })],
     );
+    await recordTrainingExample(String(req.params.id), 'approved', data.finalScore, meaningAdjust);
 
     const payout = await runPayout(String(req.params.id));
     if (!payout.ok) return res.status(payout.status).json({ approved: true, paid: false, error: payout.error });
@@ -163,10 +174,11 @@ router.post('/contributions/:id/reject', async (req: AdminRequest, res: Response
      VALUES ($1, 'admin-review', 0, $2::jsonb, true)`,
     [req.params.id, JSON.stringify({ rejected: true, reason: data.reason })],
   );
+  await recordTrainingExample(String(req.params.id), 'rejected', null, 0);
   return res.json({ rejected: true });
 });
 
-/** POST /api/admin/contributions/:id/rescore — sends the photo to the scorer again. */
+/** POST /api/admin/contributions/:id/rescore — measures the photo again (e.g. after the weights were retrained). */
 router.post('/contributions/:id/rescore', async (req: AdminRequest, res: Response) => {
   const r = await query(
     `UPDATE contributions SET status = 'Scoring', updated_at = NOW()
@@ -174,8 +186,8 @@ router.post('/contributions/:id/rescore', async (req: AdminRequest, res: Respons
     [req.params.id],
   );
   if (r.rowCount === 0) return res.status(409).json({ error: 'Only contributions awaiting review can be re-scored' });
-  const dispatched = await dispatchScoring(String(req.params.id));
-  return res.status(dispatched.ok ? 202 : 502).json({ queued: dispatched.ok, error: dispatched.error });
+  const scored = await scoreContribution(String(req.params.id));
+  return res.status(scored.ok ? 200 : 422).json({ scored: scored.ok, score: scored.score, error: scored.error });
 });
 
 export default router;

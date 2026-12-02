@@ -18,11 +18,11 @@ interface AdminRow {
   status: ContributionStatus;
   aiScore: number | null;
   finalScore: number | null;
+  meaningAdjust?: number | null;
   aiScoring: {
     model?: string;
-    transcript?: string;
-    description?: string;
     dimensions?: DimensionScores;
+    features?: Measured;
     flags?: string[];
     duplicateOf?: string | null;
   } | null;
@@ -52,8 +52,25 @@ const FLAG_TEXT: Record<string, string> = {
   no_handwriting: 'No handwriting found',
   printed_only: 'Printed text only',
   possible_duplicate: 'Looks like a duplicate',
-  low_confidence: 'AI unsure',
+  poor_photo: 'Blurry or dark photo',
+  low_confidence: 'Measurement unsure',
 };
+
+/** What the classifier measured (server/services/vision/features.ts). */
+interface Measured {
+  handInk: number;
+  marginInk: number;
+  colourFamilies: number;
+  underlines: number;
+  faintInk: number;
+  yellowing: number;
+  printRegularity: number;
+  photoQuality: number;
+}
+
+const MEANING_RANGE = 20;
+const clampScore = (n: number) => Math.max(0, Math.min(100, n));
+const pct = (v: number) => `${(v * 100).toFixed(v < 0.01 ? 2 : 1)}%`;
 
 function useAdminApi(token: string | null, onExpired: () => void) {
   return useCallback(
@@ -224,7 +241,11 @@ function ReviewDesk({ token, onSignOut }: { token: string; onSignOut: () => void
 type Api = ReturnType<typeof useAdminApi>;
 
 function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: AdminData; api: Api; onDone: (msg: string, tone?: 'ink' | 'alert') => Promise<void>; onMove: (d: 1 | -1) => void }) {
-  const [score, setScore] = useState<number>(row.finalScore ?? row.aiScore ?? 50);
+  // score = the measured (visual) score, which the reviewer may correct;
+  // meaning = what the photo can't show; final = both together.
+  const [score, setScore] = useState<number>(row.aiScore ?? 50);
+  const [meaning, setMeaning] = useState<number>(row.meaningAdjust ?? 0);
+  const final = clampScore(score + meaning);
   const [busy, setBusy] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
@@ -235,7 +256,7 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
 
   const perPoint = data.reward.usdcPerPoint;
   const multiplier = data.reward.multipliers[row.type] ?? 1;
-  const pays = Math.floor(score * Math.round(perPoint * 1e6) * Math.round(multiplier * 1e4) / 1e4);
+  const pays = Math.floor(final * Math.round(perPoint * 1e6) * Math.round(multiplier * 1e4) / 1e4);
 
   useEffect(() => {
     let url: string | null = null;
@@ -249,7 +270,7 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
     async (kind: 'approve' | 'reject' | 'rescore' | 'retry') => {
       setBusy(kind);
       const path = kind === 'retry' ? 'retry-payout' : kind;
-      const body = kind === 'approve' ? { finalScore: score } : kind === 'reject' ? { reason: reason.trim() } : undefined;
+      const body = kind === 'approve' ? { visualScore: score, meaningAdjust: meaning } : kind === 'reject' ? { reason: reason.trim() } : undefined;
       const r = await api(`/contributions/${row.id}/${path}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
       setBusy(null);
       const b = r.body as { error?: string; amountBaseUnits?: string; paid?: boolean } | null;
@@ -259,13 +280,13 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
       } else if (kind === 'reject') {
         await onDone(r.ok ? 'Rejected' : b?.error ?? 'Could not reject', r.ok ? 'ink' : 'alert');
       } else {
-        await onDone(r.ok ? 'Sent back to the scorer' : b?.error ?? 'Scorer unreachable', r.ok ? 'ink' : 'alert');
+        await onDone(r.ok ? 'Measured again' : b?.error ?? 'Could not measure this photo', r.ok ? 'ink' : 'alert');
       }
     },
-    [api, row.id, score, reason, onDone],
+    [api, row.id, score, meaning, reason, onDone],
   );
 
-  // Keyboard: A approve · R reject · ↑/↓ score · ←/→ next item
+  // Keyboard: A approve · R reject · ↑/↓ score · [/] meaning · ←/→ next item
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || busy) return;
@@ -276,6 +297,8 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
       else if (e.key === 'r' || e.key === 'R') { e.preventDefault(); setRejecting(true); setTimeout(() => reasonRef.current?.focus(), 0); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); setScore((s) => Math.min(100, s + (e.shiftKey ? 5 : 1))); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); setScore((s) => Math.max(0, s - (e.shiftKey ? 5 : 1))); }
+      else if (e.key === ']' || e.key === '}') setMeaning((m) => Math.min(MEANING_RANGE, m + (e.shiftKey ? 5 : 1)));
+      else if (e.key === '[' || e.key === '{') setMeaning((m) => Math.max(-MEANING_RANGE, m - (e.shiftKey ? 5 : 1)));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -319,7 +342,7 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
         {reviewable ? (
           <div className="cloudpane p-5">
             <div className="flex items-end justify-between">
-              <p className="label text-xs">final score <span className="text-ink-soft">(ai said {row.aiScore ?? '–'})</span></p>
+              <p className="label text-xs">measured score <span className="text-ink-soft">(classifier said {row.aiScore ?? '–'})</span></p>
               {delta !== 0 && <span className="label num rounded-full bg-ink px-2 py-0.5 text-[0.7rem] text-cloud">{delta > 0 ? '+' : ''}{delta}</span>}
             </div>
             {flags.length > 0 && (
@@ -344,8 +367,30 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
                 <Step onClick={() => setScore((s) => Math.min(100, s + 5))} label="+5"><Plus className="size-3.5" strokeWidth={3} />5</Step>
               </div>
             </div>
-            <input type="range" min={0} max={100} value={score} onChange={(e) => setScore(Number(e.target.value))} aria-label="Final score" className="mt-3 w-full accent-[var(--color-dream)]" />
-            <p className="pixel num mt-3 rounded-xl bg-haze px-3 py-2 text-3xl">pays {formatUsdc(pays)}<span className="label ml-1 text-[0.55em] tracking-wider">USDC</span></p>
+            <input type="range" min={0} max={100} value={score} onChange={(e) => setScore(Number(e.target.value))} aria-label="Measured score" className="mt-3 w-full accent-[var(--color-dream)]" />
+
+            {/* Meaning: what pixels can't show. The reviewer reads the page and adds or removes up to 20. */}
+            <div className="mt-4 rounded-xl border-2 border-dashed border-ink/25 p-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <p className="label text-xs">meaning</p>
+                <AnimatePresence mode="popLayout" initial={false}>
+                  <motion.span key={meaning} initial={{ y: -8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 8, opacity: 0 }} transition={{ duration: 0.15 }} className={`pixel num text-3xl ${meaning > 0 ? 'text-dream-deep' : ''}`}>
+                    {meaning > 0 ? '+' : ''}{meaning}
+                  </motion.span>
+                </AnimatePresence>
+              </div>
+              <p className="text-xs leading-snug text-ink-soft">Does it talk back to the book, have an idea, sound like a person, name real things?</p>
+              <div className="mt-2 flex items-center gap-2">
+                <Step onClick={() => setMeaning((m) => Math.max(-MEANING_RANGE, m - 5))} label="meaning −5"><Minus className="size-3.5" strokeWidth={3} />5</Step>
+                <input type="range" min={-MEANING_RANGE} max={MEANING_RANGE} value={meaning} onChange={(e) => setMeaning(Number(e.target.value))} aria-label="Meaning adjustment" className="flex-1 accent-[var(--color-ink)]" />
+                <Step onClick={() => setMeaning((m) => Math.min(MEANING_RANGE, m + 5))} label="meaning +5"><Plus className="size-3.5" strokeWidth={3} />5</Step>
+              </div>
+            </div>
+
+            <p className="pixel num mt-3 flex items-baseline justify-between rounded-xl bg-haze px-3 py-2 text-3xl">
+              <span>final {final}</span>
+              <span>pays {formatUsdc(pays)}<span className="label ml-1 text-[0.55em] tracking-wider">USDC</span></span>
+            </p>
 
             <Rpg tone="dream" className="mt-3 w-full justify-center py-4 text-2xl" busy={busy === 'approve'} disabled={!!busy} onClick={() => act('approve')}>
               Approve &amp; pay
@@ -366,7 +411,7 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
                 </div>
               )}
             </AnimatePresence>
-            <p className="mt-3 text-sm text-ink-soft"><kbd className="label">A</kbd> approve · <kbd className="label">R</kbd> reject · <kbd className="label">↑↓</kbd> score (⇧ ±5) · <kbd className="label">←→</kbd> next</p>
+            <p className="mt-3 text-sm text-ink-soft"><kbd className="label">A</kbd> approve · <kbd className="label">R</kbd> reject · <kbd className="label">↑↓</kbd> score · <kbd className="label">[ ]</kbd> meaning (⇧ ±5) · <kbd className="label">←→</kbd> next</p>
           </div>
         ) : (
           <StatusPanel row={row} busy={busy} onRetry={() => act('retry')} onRescore={() => act('rescore')} />
@@ -374,11 +419,26 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
 
         <Dimensions dims={dims} />
 
-        {row.aiScoring?.transcript && (
-          <details className="cloudpane p-5" open>
-            <summary className="label flex cursor-pointer items-center gap-2 text-xs"><ChevronDown className="size-4 transition-transform [details:not([open])_&]:-rotate-90" strokeWidth={2.5} />what the eye read</summary>
-            <p className="whisper mt-2 max-w-[65ch] text-xl leading-relaxed whitespace-pre-wrap [text-shadow:none]">{row.aiScoring.transcript}</p>
-            {row.aiScoring.description && <p className="mt-2 max-w-[65ch] text-sm text-ink-soft">{row.aiScoring.description}</p>}
+        {row.aiScoring?.features && (
+          <details className="cloudpane p-5">
+            <summary className="label flex cursor-pointer items-center gap-2 text-xs"><ChevronDown className="size-4 transition-transform [details:not([open])_&]:-rotate-90" strokeWidth={2.5} />what was measured</summary>
+            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+              {([
+                ['hand ink', pct(row.aiScoring.features.handInk)],
+                ['ink in margins', pct(row.aiScoring.features.marginInk)],
+                ['pen colours', row.aiScoring.features.colourFamilies],
+                ['underlines', row.aiScoring.features.underlines],
+                ['pencil-like marks', pct(row.aiScoring.features.faintInk)],
+                ['paper warmth', pct(row.aiScoring.features.yellowing)],
+                ['print rhythm', pct(row.aiScoring.features.printRegularity)],
+                ['photo quality', pct(row.aiScoring.features.photoQuality)],
+              ] as const).map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-2 border-b border-dotted border-ink/20 pb-1">
+                  <dt className="text-ink-soft">{k}</dt><dd className="num font-bold">{v}</dd>
+                </div>
+              ))}
+            </dl>
+            {row.aiScoring.model && <p className="mt-3 text-xs text-ink-soft">{row.aiScoring.model}</p>}
           </details>
         )}
       </div>
@@ -412,8 +472,8 @@ function StatusPanel({ row, busy, onRetry, onRescore }: { row: AdminRow; busy: s
       )}
       {row.status === 'Scoring' && (
         <>
-          <p className="mt-2 text-sm">{row.scoringError ?? 'Waiting for the scorer.'}</p>
-          <Rpg className="mt-3 w-full justify-center" busy={busy === 'rescore'} onClick={onRescore}>Send to scorer again</Rpg>
+          <p className="mt-2 text-sm">{row.scoringError ?? 'Not measured yet.'}</p>
+          <Rpg className="mt-3 w-full justify-center" busy={busy === 'rescore'} onClick={onRescore}>Measure again</Rpg>
         </>
       )}
       {row.status === 'Rejected' && <p className="mt-2 text-sm">{row.rejectReason}</p>}
@@ -426,7 +486,7 @@ function Dimensions({ dims }: { dims: DimensionScores }) {
   if (!entries.some(([, v]) => v)) return null;
   return (
     <div className="cloudpane p-5">
-      <p className="label text-xs text-ink-soft">the eight marks</p>
+      <p className="label text-xs text-ink-soft">measured marks</p>
       <ul className="mt-3 grid gap-3">
         {entries.map(([k, v], i) => (
           <li key={k} title={v?.reason ?? ''}>
