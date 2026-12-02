@@ -1,7 +1,7 @@
 import type { ContributionType } from '../reward';
 import { computeOverall, type DimensionScores } from '../rubric';
 import type { VisualFeatures } from './features';
-import trained from './scorer-weights.json';
+import trained from './scorer-weights.json' with { type: 'json' };
 
 /**
  * Turns measured features into the six visual marks, flags, and a 0–100 score.
