@@ -64,7 +64,7 @@ async function settledTxId(contributionId: string): Promise<string | null> {
 export async function runPayout(contributionId: string): Promise<PayoutOutcome> {
   const locked = await withTransaction(async (db) => {
     const r = await db.query(
-      `SELECT id, wallet_address, type, final_score, status, payout_started_at
+      `SELECT id, wallet_address, type, final_score, quote_base_units, policy_decision, status, payout_started_at
          FROM contributions WHERE id = $1 FOR UPDATE`,
       [contributionId],
     );
@@ -79,8 +79,13 @@ export async function runPayout(contributionId: string): Promise<PayoutOutcome> 
       return { kind: 'error', error: `Cannot pay a contribution in status "${row.status}"`, status: 409 } as const;
     }
     if (row.final_score === null) return { kind: 'error', error: 'No approved score', status: 409 } as const;
+    // Approvals carried over from the original app were never priced under these rules.
+    if (row.policy_decision === 'legacy') return { kind: 'error', error: 'Legacy approval from the original app: not payable', status: 409 } as const;
 
-    const reward = computeReward(row.final_score, row.type as ContributionType);
+    // Pay exactly what was quoted and reserved against the treasury (pricing.ts).
+    // Rows from before quotes existed fall back to the plain formula.
+    const quoted = row.quote_base_units === null ? null : String(row.quote_base_units);
+    const reward = { baseUnits: quoted ?? computeReward(row.final_score, row.type as ContributionType).baseUnits };
     if (reward.baseUnits === '0') {
       await db.query(
         `UPDATE contributions SET status = 'Paid', reward_base_units = 0, updated_at = NOW() WHERE id = $1`,

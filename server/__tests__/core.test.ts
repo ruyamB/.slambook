@@ -1,6 +1,6 @@
-import { describe, expect, it, beforeAll } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { computeReward } from '../services/reward';
-import { computeOverall, phashDistance, TYPE_WEIGHTS } from '../services/rubric';
+import { applyMeaning, computeOverall, phashDistance, TYPE_WEIGHTS } from '../services/rubric';
 import { contributionIdFromPath } from '../x402/rewardResource';
 
 describe('computeReward', () => {
@@ -20,28 +20,38 @@ describe('computeReward', () => {
 
 describe('computeOverall', () => {
   const all = (n: number) => Object.fromEntries(
-    ['dialogue', 'insight', 'presence', 'specificity', 'temporalDepth', 'visualCharacter', 'effort', 'legibility'].map((d) => [d, { score: n }]),
+    ['handwriting', 'effort', 'margins', 'visualCharacter', 'temporalDepth', 'photoQuality'].map((d) => [d, { score: n }]),
   );
-  it('weights sum to 1 for every type', () => {
+  it('weights sum to 1 for every type, with effort capped at 30%', () => {
     for (const w of Object.values(TYPE_WEIGHTS)) {
       expect(Object.values(w).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 10);
+      expect(w.effort).toBeLessThanOrEqual(0.3);
     }
   });
   it('maps all-10 to 100 and all-0 to 0', () => {
     expect(computeOverall(all(10), 'marginalia').overall).toBe(100);
     expect(computeOverall(all(0), 'memory').overall).toBe(0);
   });
-  it('lets illegible pages lose at most 15%', () => {
-    expect(computeOverall({ ...all(10), legibility: { score: 0 } }, 'pages').overall).toBe(85);
+  it('lets a poor photo lose at most 15%', () => {
+    expect(computeOverall({ ...all(10), photoQuality: { score: 0 } }, 'pages').overall).toBe(85);
   });
   it('values the same marks differently per type', () => {
-    const marginNote = { ...all(2), dialogue: { score: 10 }, insight: { score: 10 }, legibility: { score: 10 } };
-    expect(computeOverall(marginNote, 'marginalia').overall).toBeGreaterThan(computeOverall(marginNote, 'memory').overall);
+    const marginNotes = { ...all(2), margins: { score: 10 }, handwriting: { score: 9 }, photoQuality: { score: 10 } };
+    expect(computeOverall(marginNotes, 'marginalia').overall).toBeGreaterThan(computeOverall(marginNotes, 'memory').overall);
   });
-  it('re-normalises over rated dimensions and reports missing ones', () => {
-    const r = computeOverall({ dialogue: { score: 8 }, insight: { score: null } }, 'marginalia');
+  it('re-normalises over measured marks and reports missing ones', () => {
+    const r = computeOverall({ handwriting: { score: 8 }, margins: { score: null } }, 'marginalia');
     expect(r.overall).toBe(80);
-    expect(r.missing).toContain('insight');
+    expect(r.missing).toContain('margins');
+  });
+});
+
+describe('applyMeaning', () => {
+  it('adds the reviewer meaning adjustment within ±20 and clamps to 0..100', () => {
+    expect(applyMeaning(60, 12)).toBe(72);
+    expect(applyMeaning(60, -50)).toBe(40);
+    expect(applyMeaning(95, 20)).toBe(100);
+    expect(applyMeaning(5, -20)).toBe(0);
   });
 });
 
@@ -58,20 +68,5 @@ describe('contributionIdFromPath', () => {
     expect(contributionIdFromPath('/api/x402/rewards/SB-ABC-12EF')).toBe('SB-ABC-12EF');
     expect(contributionIdFromPath('/api/x402/rewards/../admin')).toBeNull();
     expect(contributionIdFromPath('/api/other/SB-1')).toBeNull();
-  });
-});
-
-describe('scorer callback signature', () => {
-  let mod: typeof import('../services/scorer');
-  beforeAll(async () => {
-    process.env.SCORER_SECRET = 'test-secret';
-    process.env.DATABASE_URL ||= 'postgres://unused/unused';
-    mod = await import('../services/scorer');
-  });
-  it('accepts the right HMAC and rejects anything else', () => {
-    const body = Buffer.from('{"contributionId":"SB-1"}');
-    expect(mod.verifySignature(body, mod.signBody(body))).toBe(true);
-    expect(mod.verifySignature(body, mod.signBody(Buffer.from('tampered')))).toBe(false);
-    expect(mod.verifySignature(body, undefined)).toBe(false);
   });
 });

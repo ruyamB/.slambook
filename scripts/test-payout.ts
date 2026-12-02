@@ -73,8 +73,12 @@ if (cmd === 'status') {
   const server = app.listen(PORT);
   await new Promise((r) => setTimeout(r, 2000));
   try {
+    // Wall clock from the first request (which gets the 402) to the decoded PAYMENT-RESPONSE.
+    const started = performance.now();
     const receipt = await new AlgorandX402Payout().pay({ contributionId: id, payTo: to, amountBaseUnits: baseUnits });
+    const seconds = (performance.now() - started) / 1000;
     console.log('\nPAID via x402', receipt);
+    console.log(`settled in ${seconds.toFixed(2)}s (402 -> PAYMENT-SIGNATURE -> facilitator settle -> PAYMENT-RESPONSE)`);
     console.log(`https://lora.algokit.io/testnet/transaction/${receipt.txId}`);
   } finally {
     server.close();

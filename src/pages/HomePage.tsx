@@ -32,7 +32,7 @@ export default function HomePage() {
           <DreamIn delay={0.15}>
             <p className="whisper mt-3 text-[clamp(1.4rem,2.4vw,2rem)] text-ink-soft">you wrote in the margins once. remember?</p>
             <p className="mx-auto mt-4 max-w-[46ch] text-lg leading-snug sm:text-xl">
-              Snap a page you wrote on. An open AI reads it, a person checks it, and <b>x402</b> pays you <b>USDC</b> on Algorand.
+              Snap a page you wrote on. We measure your marks, a person reads them, and <b>x402</b> pays you <b>USDC</b> on Algorand.
             </p>
           </DreamIn>
           <DreamIn delay={0.3} className="mt-8 flex flex-col items-center gap-3">
@@ -133,7 +133,7 @@ function DreamPassage() {
   // Beats float at different heights and scales along the thread, like things seen in a dream.
   const beats = [
     { key: 'door', title: 'snap a page', text: 'margins, underlines, inscriptions', lift: 'md:mt-0', art: 'h-52' },
-    { key: 'eye', title: 'an eye reads it', text: '8 marks, 0 to 10', lift: 'md:mt-24', art: 'h-40' },
+    { key: 'eye', title: 'an eye measures it', text: '6 marks, 0 to 10, in a second', lift: 'md:mt-24', art: 'h-40' },
     { key: 'star', title: 'a person checks', text: 'kept, raised or lowered', lift: 'md:mt-6', art: 'h-28' },
     { key: 'rainbow', title: 'x402 pays you', text: 'USDC, with a receipt', lift: 'md:mt-32', art: 'h-36' },
   ] as const;

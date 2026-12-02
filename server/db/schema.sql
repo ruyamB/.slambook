@@ -120,8 +120,13 @@ ALTER TABLE contributions ADD COLUMN IF NOT EXISTS payout_error TEXT;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS payout_started_at TIMESTAMPTZ;
 
 ALTER TABLE contributions DROP CONSTRAINT IF EXISTS contributions_status_check;
+-- Upgrade rows from the original app: settled → Paid, unsettled (except Approved) → back to a reviewer.
 UPDATE contributions SET status = 'In Review' WHERE status IN ('Pending', 'Validated', 'Term Sheet Issued');
 UPDATE contributions SET status = 'Paid' WHERE status = 'X402 Settled';
+-- Rows from the original app keep their old score as the final score.
+UPDATE contributions SET final_score = rarity_score
+ WHERE final_score IS NULL AND status IN ('Paid', 'Approved') AND rarity_score IS NOT NULL;
+
 ALTER TABLE contributions ALTER COLUMN status SET DEFAULT 'Scoring';
 ALTER TABLE contributions ADD CONSTRAINT contributions_status_check
   CHECK (status IN ('Scoring', 'In Review', 'Approved', 'Paying', 'Paid', 'Rejected', 'PayoutFailed'));
@@ -142,6 +147,35 @@ ALTER TABLE x402_settlements ADD COLUMN IF NOT EXISTS payer VARCHAR(58);
 -- CAIP-2 network ids ("algorand:...") mark v2 rows; legacy rows used "testnet"/"mainnet".
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_settle_v2_contribution
   ON x402_settlements(contribution_id) WHERE status = 'completed' AND network LIKE '%:%';
+
+-- Visual classifier: the reviewer's meaning adjustment, and every decision kept as a training example
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS meaning_adjust INTEGER CHECK (meaning_adjust BETWEEN -20 AND 20);
+CREATE TABLE IF NOT EXISTS scorer_training_examples (
+  contribution_id VARCHAR(32) PRIMARY KEY REFERENCES contributions(id) ON DELETE CASCADE,
+  type VARCHAR(32) NOT NULL,
+  inputs JSONB NOT NULL,
+  model TEXT,
+  ai_score INTEGER,
+  final_score INTEGER,
+  meaning_adjust INTEGER NOT NULL DEFAULT 0,
+  decision VARCHAR(16) NOT NULL CHECK (decision IN ('approved', 'rejected')),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Treasury-aware quotes and the automatic payout policy (server/services/payoutFlow.ts)
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS quote_base_units NUMERIC(20, 0);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS quoted_at TIMESTAMPTZ;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS quote_expires_at TIMESTAMPTZ;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS treasury_snapshot_base_units NUMERIC(20, 0);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS policy_decision VARCHAR(16);
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS policy_reasons JSONB;
+-- Open reservations and daily automatic spend are summed on every quote.
+CREATE INDEX IF NOT EXISTS idx_contrib_reserved ON contributions(status, quote_expires_at) WHERE quote_base_units > 0;
+-- "Approved" rows from the original app were never paid under these rules: mark them
+-- legacy so the payout code refuses them (a reviewer must re-open them deliberately).
+UPDATE contributions SET policy_decision = 'legacy'
+ WHERE status = 'Approved' AND policy_decision IS NULL AND quote_base_units IS NULL AND ai_scoring IS NULL;
+CREATE INDEX IF NOT EXISTS idx_contrib_auto_today ON contributions(quoted_at, wallet_address) WHERE policy_decision = 'auto';
 
 -- Performance Indexes
 CREATE INDEX IF NOT EXISTS idx_contrib_wallet ON contributions(wallet_address);

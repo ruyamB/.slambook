@@ -1,43 +1,50 @@
 import type { ContributionType } from './reward';
 
-/** Dimensions the open vision model rates 0–10 (see scorer-space/rubric.py). */
+/**
+ * The marks the visual classifier measures from the photo, each 0–10
+ * (see server/services/vision/score.ts). What the marks mean (talking back to
+ * the text, insight, a person coming through) can't be measured from pixels:
+ * the reviewer adds that as a separate "meaning" adjustment of −20…+20.
+ */
 export const DIMENSIONS = [
-  'dialogue',
-  'insight',
-  'presence',
-  'specificity',
-  'temporalDepth',
-  'visualCharacter',
+  'handwriting',
   'effort',
-  'legibility',
+  'margins',
+  'visualCharacter',
+  'temporalDepth',
+  'photoQuality',
 ] as const;
 export type Dimension = (typeof DIMENSIONS)[number];
 export type DimensionScores = Partial<Record<Dimension, { score: number | null; reason?: string | null }>>;
 
-type Weighted = Exclude<Dimension, 'legibility'>;
+type Weighted = Exclude<Dimension, 'photoQuality'>;
 
 /**
- * What each kind of upload is valued for. Each row sums to 1.
- * Legibility is not a weight: it scales confidence (see computeOverall).
+ * What each kind of upload is valued for. Each row sums to 1. Effort is capped
+ * at 30% so covering a page in scribble can't buy a high score on its own.
+ * Photo quality is not a weight: it scales confidence (see computeOverall).
  */
 export const TYPE_WEIGHTS: Record<ContributionType, Record<Weighted, number>> = {
-  // A whole annotated page: the visible effort and character of the marks.
-  pages: { dialogue: 0.15, insight: 0.1, presence: 0.1, specificity: 0.1, temporalDepth: 0.1, visualCharacter: 0.2, effort: 0.25 },
-  // Notes in the margin: arguing with the book and having ideas.
-  marginalia: { dialogue: 0.3, insight: 0.25, presence: 0.1, specificity: 0.1, temporalDepth: 0.1, visualCharacter: 0.05, effort: 0.1 },
-  // Inscriptions and keepsake notes: a person, a time, a place.
-  memory: { dialogue: 0.05, insight: 0.1, presence: 0.3, specificity: 0.25, temporalDepth: 0.2, visualCharacter: 0.05, effort: 0.05 },
+  // A whole annotated page: how much is marked and how it looks.
+  pages: { handwriting: 0.25, effort: 0.3, margins: 0.15, visualCharacter: 0.2, temporalDepth: 0.1 },
+  // Notes in the margin: real handwriting, out in the margins.
+  marginalia: { handwriting: 0.3, effort: 0.2, margins: 0.3, visualCharacter: 0.1, temporalDepth: 0.1 },
+  // Inscriptions and keepsake notes: handwriting with age and layers.
+  memory: { handwriting: 0.35, effort: 0.1, margins: 0.1, visualCharacter: 0.1, temporalDepth: 0.35 },
 };
+
+/** The most the reviewer's meaning adjustment can add or remove. */
+export const MEANING_RANGE = 20;
 
 export interface OverallScore {
   overall: number;
-  /** Dimensions the model failed to rate; their weight was spread over the rest. */
+  /** Marks that could not be measured; their weight was spread over the rest. */
   missing: Weighted[];
 }
 
 /**
- * overall (0–100) = Σ weight × score × 10 over rated dimensions (re-normalised),
- * then × (0.85 + 0.15 × legibility/10) so hard-to-read pages lose at most 15%.
+ * overall (0–100) = Σ weight × mark × 10 over measured marks (re-normalised),
+ * then × (0.85 + 0.15 × photoQuality/10) so a poor photo loses at most 15%.
  */
 export function computeOverall(dims: DimensionScores, type: ContributionType): OverallScore {
   const weights = TYPE_WEIGHTS[type];
@@ -56,9 +63,15 @@ export function computeOverall(dims: DimensionScores, type: ContributionType): O
   if (weightUsed === 0) return { overall: 0, missing };
 
   const base = (sum / weightUsed) * 10;
-  const legibility = dims.legibility?.score;
-  const factor = typeof legibility === 'number' ? 0.85 + 0.15 * Math.max(0, Math.min(10, legibility)) / 10 : 1;
+  const quality = dims.photoQuality?.score;
+  const factor = typeof quality === 'number' ? 0.85 + 0.15 * Math.max(0, Math.min(10, quality)) / 10 : 1;
   return { overall: Math.round(Math.max(0, Math.min(100, base * factor))), missing };
+}
+
+/** The final score: the (possibly adjusted) measured score plus the reviewer's meaning adjustment. */
+export function applyMeaning(visualScore: number, meaning: number): number {
+  const m = Math.max(-MEANING_RANGE, Math.min(MEANING_RANGE, Math.round(meaning)));
+  return Math.max(0, Math.min(100, Math.round(visualScore) + m));
 }
 
 /** Hamming distance between two hex perceptual hashes; Infinity when not comparable. */

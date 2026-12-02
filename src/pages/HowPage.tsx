@@ -6,18 +6,16 @@ import { DreamIn, Eye, Rainbow, Sparkle } from '../components/dream';
 
 /** Weight of each mark for margin notes, in percent (mirrors TYPE_WEIGHTS.marginalia in server/services/rubric.ts). */
 const MARGIN_WEIGHT: Record<keyof typeof DIMENSION_LABELS, number> = {
-  dialogue: 30, insight: 25, presence: 10, specificity: 10, temporalDepth: 10, visualCharacter: 5, effort: 10, legibility: 0,
+  handwriting: 30, margins: 30, effort: 20, visualCharacter: 10, temporalDepth: 10, photoQuality: 0,
 };
 
 const DIM_HELP: Record<keyof typeof DIMENSION_LABELS, string> = {
-  dialogue: 'Argues with, answers or extends the printed text.',
-  insight: 'A fresh idea, not a copy of the page.',
-  presence: 'A real person comes through: feeling, memory, life.',
-  specificity: 'Names, dates, places, concrete detail.',
-  temporalDepth: 'Signs of age or layers: dates, faded ink, several hands.',
-  visualCharacter: 'Doodles, diagrams, an underlining system.',
-  effort: 'How much meaningful marking is on the page.',
-  legibility: 'How much could be read. It scales confidence and costs at most 15%.',
+  handwriting: 'How much of the page is your writing, not the print.',
+  effort: 'How much is marked, and how far across the page it reaches.',
+  margins: 'Ink out in the margins, beyond the printed block.',
+  visualCharacter: 'Pen colours, underlines, doodles.',
+  temporalDepth: 'Paper age and layers: pencil, several pens, years of reading.',
+  photoQuality: 'Sharp, bright, no glare. It scales confidence and costs at most 15%.',
 };
 
 export default function HowPage() {
@@ -56,10 +54,10 @@ export default function HowPage() {
 
       <section className="mt-16" aria-labelledby="marks">
         <div className="flex items-end gap-4">
-          <h2 id="marks" className="pixel text-5xl">the eight marks</h2>
+          <h2 id="marks" className="pixel text-5xl">the six marks</h2>
           <Eye className="mb-1 w-14" />
         </div>
-        <p className="mt-2 max-w-[60ch] text-lg">An open vision model reads your photo and rates each mark from 0 to 10. Each type weighs the marks differently. A person sees every score before money moves.</p>
+        <p className="mt-2 max-w-[60ch] text-lg">No AI model reads your page. We measure the photo itself, in about a second, and turn six marks into a score. Each type weighs them differently. Then a person reads it and adds up to ±20 for meaning: does it talk back to the book, have an idea, sound like you? Nobody is paid until a person has looked.</p>
         {/* One RPG stat sheet: each mark, what it means, and its weight in margin notes. */}
         <div className="cloudpane mt-8 p-5 sm:p-7">
           <div className="flex items-baseline justify-between border-b-2 border-dotted border-ink/30 pb-3">
@@ -76,8 +74,8 @@ export default function HowPage() {
                   </dt>
                   <dd className="mt-0.5 text-base">{DIM_HELP[k]}</dd>
                 </div>
-                <dd className="flex items-center gap-1" aria-label={k === 'legibility' ? 'scales confidence' : `${MARGIN_WEIGHT[k]} percent`}>
-                  {k === 'legibility' ? (
+                <dd className="flex items-center gap-1" aria-label={k === 'photoQuality' ? 'scales confidence' : `${MARGIN_WEIGHT[k]} percent`}>
+                  {k === 'photoQuality' ? (
                     <span className="label text-[0.68rem] text-ink-soft">scales confidence</span>
                   ) : (
                     <>
@@ -98,6 +96,16 @@ export default function HowPage() {
               </div>
             ))}
           </dl>
+          <div className="mt-2 grid gap-1 border-t-2 border-ink/30 pt-4 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-6">
+            <div>
+              <p className="flex items-center gap-2">
+                <Sparkle className="size-3.5 text-dream-deep" twinkle={false} />
+                <span className="pixel text-2xl">meaning</span>
+              </p>
+              <p className="mt-0.5 text-base">Talking back to the text, an idea, a person, real names and dates. Pixels can't see this, so a person judges it.</p>
+            </div>
+            <p className="pixel num text-3xl text-dream-deep">±20</p>
+          </div>
         </div>
       </section>
 
@@ -105,7 +113,7 @@ export default function HowPage() {
         <h2 id="privacy-h" className="pixel text-4xl">privacy</h2>
         <ul className="mt-4 grid max-w-[65ch] list-disc gap-2 pl-5 text-lg">
           <li>We store your wallet address, the photos you upload, and their scores.</li>
-          <li>Photos are seen by our scoring model and the reviewer. They are never shown publicly.</li>
+          <li>Photos are measured on our own server and seen by the reviewer. They never leave Slambook and are never shown publicly.</li>
           <li>Payouts are public on the blockchain, like every Algorand transaction.</li>
           <li>We never hold your keys. Your wallet signs everything.</li>
         </ul>

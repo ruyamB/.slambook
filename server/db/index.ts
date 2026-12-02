@@ -1,8 +1,10 @@
 import { Pool } from 'pg';
 import type { PoolClient, QueryResult, QueryResultRow } from 'pg';
 import dotenv from 'dotenv';
+import { installDatabaseDnsOverride } from './dnsOverride';
 
 dotenv.config();
+installDatabaseDnsOverride();
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {

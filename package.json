@@ -12,7 +12,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck:server": "tsc -p tsconfig.server.json",
-    "smoke:x402": "tsx scripts/x402-smoke.ts"
+    "smoke:x402": "tsx scripts/x402-smoke.ts",
+    "train:scorer": "tsx scripts/train-scorer.ts",
+    "score:photo": "tsx scripts/dev/features.ts"
   },
   "dependencies": {
     "@blockshake/defly-connect": "^1.2.1",
@@ -43,6 +45,7 @@
     "react-aria": "^3.51.0",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.2",
+    "sharp": "^0.35.6",
     "tsx": "^4.23.12",
     "tweetnacl": "^1.0.3",
     "zod": "^4.4.3"

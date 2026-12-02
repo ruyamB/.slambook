@@ -25,3 +25,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local-only: docs and the brag video (kept on disk, not pushed)
+docs/whitepaper.md
+docs/yellow-paper.md
+brag/
+
+# Local database backups (never commit)
+.backups/

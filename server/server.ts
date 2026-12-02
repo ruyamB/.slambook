@@ -6,7 +6,6 @@ import protectedRouter from './routes/protected';
 import settlementsRouter from './routes/settlements';
 import usersRouter from './routes/users';
 import adminRouter from './routes/admin';
-import internalRouter from './routes/internal';
 import { query } from './db/index';
 import { getTreasury } from './config/chain';
 import { mountRewardResource } from './x402/rewardResource';
@@ -21,13 +20,7 @@ const PORT = process.env.PORT || 3001;
 app.set('trust proxy', 1);
 
 // Middleware
-app.use(express.json({
-  limit: '1mb',
-  // Keep the raw bytes so signed webhooks (scorer callback) can be verified.
-  verify: (req, _res, buf) => {
-    (req as Request & { rawBody?: Buffer }).rawBody = buf;
-  },
-}));
+app.use(express.json({ limit: '1mb' }));
 
 // Rate limiting
 const apiLimiter = rateLimit({
@@ -101,7 +94,6 @@ app.use('/api/contributions', contributionsRouter);
 app.use('/api/protected', protectedRouter);
 app.use('/api/settlements', settlementsRouter);
 app.use('/api/admin', adminRouter);
-app.use('/api/internal', internalRouter);
 
 // ── x402 reward resource: the treasury pays contributors through a real x402 v2 exchange.
 const treasury = getTreasury();
