@@ -1,6 +1,6 @@
 import { query } from '../db/index';
 import type { ContributionType } from './reward';
-import { phashDistance, DUPLICATE_PHASH_DISTANCE } from './rubric';
+import { isPossibleDuplicate } from './rubric';
 import { extractFeatures } from './vision/features';
 import { featureVector, scoreFeatures } from './vision/score';
 
@@ -29,10 +29,12 @@ export async function scoreContribution(contributionId: string): Promise<{ ok: b
     const flags = new Set(scored.flags);
     let duplicateOf: string | null = null;
     const others = await query(
-      `SELECT id, image_phash FROM contributions WHERE image_phash IS NOT NULL AND id <> $1 AND status <> 'Rejected'`,
+      `SELECT id, image_phash, hand_print, (ai_scoring->'features'->>'handInk')::float AS hand_ink FROM contributions
+        WHERE image_phash IS NOT NULL AND hand_print IS NOT NULL AND id <> $1 AND status <> 'Rejected'`,
       [row.id],
     );
-    const match = others.rows.find((o) => phashDistance(o.image_phash, features.phash) <= DUPLICATE_PHASH_DISTANCE);
+    const mine = { phash: features.phash, handPrint: features.handPrint, handInk: features.handInk };
+    const match = others.rows.find((o) => isPossibleDuplicate(mine, { phash: o.image_phash, handPrint: o.hand_print, handInk: Number(o.hand_ink ?? 0) }));
     if (match) {
       flags.add('possible_duplicate');
       duplicateOf = match.id;
@@ -50,9 +52,9 @@ export async function scoreContribution(contributionId: string): Promise<{ ok: b
     await query(
       `UPDATE contributions
           SET status = 'In Review', ai_score = $2, rarity_score = $2, ai_scoring = $3::jsonb,
-              image_phash = $4, scoring_error = NULL, updated_at = NOW()
+              image_phash = $4, hand_print = $5, scoring_error = NULL, updated_at = NOW()
         WHERE id = $1 AND status = 'Scoring'`,
-      [row.id, scored.overall, JSON.stringify(aiScoring), features.phash],
+      [row.id, scored.overall, JSON.stringify(aiScoring), features.phash, features.handPrint],
     );
     await query(
       `INSERT INTO validator_audits (contribution_id, agent_id, score, findings, consensus_reached)

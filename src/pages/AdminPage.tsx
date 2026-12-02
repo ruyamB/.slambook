@@ -34,6 +34,7 @@ interface AdminRow {
   rewardBaseUnits: string | null;
   payoutTxId: string | null;
   payoutError: string | null;
+  payoutStartedAt?: string | null;
   rejectReason: string | null;
   submittedAt: string;
 }
@@ -293,10 +294,10 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
   }, [row.id, api]);
 
   const act = useCallback(
-    async (kind: 'approve' | 'reject' | 'rescore' | 'retry') => {
+    async (kind: 'approve' | 'reject' | 'rescore' | 'retry', reasonOverride?: string) => {
       setBusy(kind);
       const path = kind === 'retry' ? 'retry-payout' : kind;
-      const body = kind === 'approve' ? { visualScore: score, meaningAdjust: meaning } : kind === 'reject' ? { reason: reason.trim() } : undefined;
+      const body = kind === 'approve' ? { visualScore: score, meaningAdjust: meaning } : kind === 'reject' ? { reason: (reasonOverride ?? reason).trim() } : undefined;
       const r = await api(`/contributions/${row.id}/${path}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
       setBusy(null);
       const b = r.body as { error?: string; amountBaseUnits?: string; paid?: boolean } | null;
@@ -446,7 +447,7 @@ function Review({ row, data, api, onDone, onMove }: { row: AdminRow; data: Admin
             <p className="mt-3 text-sm text-ink-soft"><kbd className="label">A</kbd> approve · <kbd className="label">R</kbd> reject · <kbd className="label">↑↓</kbd> score · <kbd className="label">[ ]</kbd> meaning (⇧ ±5) · <kbd className="label">←→</kbd> next</p>
           </div>
         ) : (
-          <StatusPanel row={row} busy={busy} onRetry={() => act('retry')} onRescore={() => act('rescore')} />
+          <StatusPanel row={row} busy={busy} onRetry={() => act('retry')} onRescore={() => act('rescore')} onReject={(why) => act('reject', why)} />
         )}
 
         <Dimensions dims={dims} />
@@ -502,7 +503,14 @@ function Step({ children, onClick, label }: { children: React.ReactNode; onClick
   );
 }
 
-function StatusPanel({ row, busy, onRetry, onRescore }: { row: AdminRow; busy: string | null; onRetry: () => void; onRescore: () => void }) {
+/** A payout that never started, or has sat in Paying for 5+ minutes, was likely cut off. */
+const STUCK_MS = 5 * 60 * 1000;
+
+function StatusPanel({ row, busy, onRetry, onRescore, onReject }: { row: AdminRow; busy: string | null; onRetry: () => void; onRescore: () => void; onReject: (reason: string) => void }) {
+  const [why, setWhy] = useState('');
+  const started = row.payoutStartedAt ? new Date(row.payoutStartedAt).getTime() : null;
+  const stuck = (row.status === 'Approved' && started === null) || (row.status === 'Paying' && started !== null && Date.now() - started > STUCK_MS);
+  const canReject = row.status === 'PayoutFailed' || (row.status === 'Approved' && started === null);
   return (
     <div className="cloudpane p-5">
       <p className="label text-xs text-ink-soft">status</p>
@@ -512,11 +520,20 @@ function StatusPanel({ row, busy, onRetry, onRescore }: { row: AdminRow; busy: s
           {formatUsdc(row.rewardBaseUnits)} USDC · receipt <ArrowUpRight className="size-4" strokeWidth={2.5} />
         </a>
       )}
-      {row.status === 'PayoutFailed' && (
+      {(row.status === 'PayoutFailed' || stuck) && (
         <>
-          <p className="mt-2 text-sm break-words">{row.payoutError}</p>
-          <Rpg tone="dream" className="mt-3 w-full justify-center" busy={busy === 'retry'} onClick={onRetry}>Retry payout</Rpg>
+          <p className="mt-2 text-sm break-words">
+            {row.status === 'PayoutFailed' ? row.payoutError : row.status === 'Paying' ? 'The payout started but never finished.' : 'Approved, but the payout never started.'}
+          </p>
+          <p className="mt-1 text-xs text-ink-soft">Retrying re-prices against the treasury now. It never pays twice: a payout that already settled is found first.</p>
+          <Rpg tone="dream" className="mt-3 w-full justify-center" busy={busy === 'retry'} disabled={!!busy} onClick={onRetry}>Retry payout</Rpg>
         </>
+      )}
+      {canReject && (
+        <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (why.trim()) onReject(why); }}>
+          <input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Why reject? The uploader sees this." maxLength={500} className="field min-w-0 flex-1 text-sm" />
+          <Rpg tone="quiet" className="justify-center" disabled={!why.trim() || !!busy} busy={busy === 'reject'}>Reject</Rpg>
+        </form>
       )}
       {row.status === 'Scoring' && (
         <>

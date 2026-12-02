@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { waitUntil } from '@vercel/functions';
 import { query, withTransaction } from '../db/index';
 import { readPayoutPolicy, type PayoutPolicy } from '../config/payoutPolicy';
 import type { ContributionType } from './reward';
@@ -15,17 +16,28 @@ import { isOptedIntoUsdc } from './payout/algorandX402';
  *   DENY rejects pages with nothing to pay for.
  *
  * Quotes are reserved under a Postgres advisory lock, so concurrent uploads can
- * never be promised the same funds.
+ * never be promised the same funds. The treasury balance is read fresh from the
+ * chain *after* the lock is held: a payout that settled a moment ago is then both
+ * gone from the balance and out of the reserved set, never counted twice. (A page
+ * is marked Paid only after its transfer settles, so while a transfer is in
+ * flight it is reserved *and* still in the balance: an under-count, which is safe.)
  */
 
 const TREASURY_LOCK = `SELECT pg_advisory_xact_lock(hashtext('slambook:treasury'))`;
 
-/** Statuses whose quote still holds treasury funds. */
+/**
+ * Statuses whose quote still holds treasury funds. A failed payout releases its
+ * reservation: retrying it re-prices against the treasury (retryPayout), so the
+ * released money can never be promised twice.
+ */
 const RESERVED_SQL = `
   SELECT COALESCE(SUM(quote_base_units), 0)::text AS n FROM contributions
    WHERE id <> $1 AND quote_base_units > 0
-     AND (status IN ('Approved', 'Paying', 'PayoutFailed')
+     AND (status IN ('Approved', 'Paying')
           OR (status = 'In Review' AND quote_expires_at > NOW()))`;
+
+/** A payout in Paying this long without a receipt may be retried (runPayout checks for a settlement first). */
+const STALE_PAYING_SQL = `payout_started_at < NOW() - INTERVAL '5 minutes'`;
 
 /** Automatic payouts in the last 24 h, paid or in flight. */
 const AUTO_TODAY_SQL = `
@@ -38,6 +50,25 @@ export interface FlowResult {
   reasons: string[];
   quote: Quote;
   payout?: PayoutOutcome;
+  /** An automatic payout was started and finishes after the response (see schedulePayout). */
+  payoutStarted?: boolean;
+}
+
+/**
+ * Starts a payout without holding the HTTP response open. On Vercel, waitUntil
+ * keeps the function alive until the x402 exchange settles (up to maxDuration in
+ * vercel.json); elsewhere the promise simply runs. runPayout is idempotent and
+ * records failures as PayoutFailed, so a cut-off payout can be retried safely.
+ */
+export function schedulePayout(contributionId: string): Promise<PayoutOutcome> {
+  const p = runPayout(contributionId)
+    .catch((err): PayoutOutcome => {
+      console.error(`[payout] ${contributionId} crashed:`, err);
+      return { ok: false, error: err instanceof Error ? err.message : String(err), status: 500 };
+    })
+    .finally(() => forgetTreasuryBalance());
+  waitUntil(p);
+  return p;
 }
 
 async function treasuryState(db: PoolClient, id: string, balance: number) {
@@ -51,11 +82,13 @@ export async function quoteAndDecide(contributionId: string, policy: PayoutPolic
   if (head.rowCount === 0 || head.rows[0].status !== 'In Review') return null;
   const wallet: string = head.rows[0].wallet_address;
 
-  // The one treasury read for this upload, plus the wallet's ability to receive USDC.
-  const [balance, optedIn] = await Promise.all([readTreasuryBalance(), isOptedIntoUsdc(wallet).catch(() => false)]);
+  // Whether the wallet can receive USDC (network call, kept outside the lock).
+  const optedIn = await isOptedIntoUsdc(wallet).catch(() => false);
 
   const result = await withTransaction(async (db) => {
     await db.query(TREASURY_LOCK);
+    // The one treasury read for this upload: fresh, and only once the lock is held.
+    const balance = await readTreasuryBalance({ fresh: true });
     const r = await db.query(
       `SELECT type, status, ai_score, COALESCE(ai_scoring->'flags', '[]'::jsonb) AS flags FROM contributions WHERE id = $1 FOR UPDATE`,
       [contributionId],
@@ -101,9 +134,9 @@ export async function quoteAndDecide(contributionId: string, policy: PayoutPolic
   if (!result) return null;
 
   if (result.decision === 'auto') {
-    const payout = await runPayout(contributionId);
-    forgetTreasuryBalance();
-    return { ...result, payout };
+    // Answer the upload now; the transfer settles in the background (~6–7 s).
+    void schedulePayout(contributionId);
+    return { ...result, payoutStarted: true };
   }
   return result;
 }
@@ -118,10 +151,9 @@ export async function approveAndPay(
   meaningAdjust: number,
   policy: PayoutPolicy = readPayoutPolicy(),
 ): Promise<{ ok: false; status: number; error: string } | ({ ok: true } & FlowResult)> {
-  forgetTreasuryBalance();
-  const balance = await readTreasuryBalance();
   const priced = await withTransaction(async (db) => {
     await db.query(TREASURY_LOCK);
+    const balance = await readTreasuryBalance({ fresh: true });
     const r = await db.query(`SELECT type, status FROM contributions WHERE id = $1 FOR UPDATE`, [contributionId]);
     const row = r.rows[0];
     if (!row) return { ok: false as const, status: 404, error: 'Not found' };
@@ -137,6 +169,50 @@ export async function approveAndPay(
               policy_decision = 'manual', reviewed_at = NOW(), updated_at = NOW()
         WHERE id = $1`,
       [contributionId, finalScore, meaningAdjust, quote.amountBaseUnits, balance],
+    );
+    return { ok: true as const, quote };
+  });
+  if (!priced.ok) return priced;
+
+  const payout = await runPayout(contributionId);
+  forgetTreasuryBalance();
+  return { ok: true, decision: 'manual', reasons: [], quote: priced.quote, payout };
+}
+
+/**
+ * Retry a payout that failed, never started, or was cut off: re-price against a
+ * fresh treasury read under the lock (its old reservation was released), move it
+ * back to Approved with the new quote, then pay.
+ */
+export async function retryPayout(
+  contributionId: string,
+  policy: PayoutPolicy = readPayoutPolicy(),
+): Promise<{ ok: false; status: number; error: string } | ({ ok: true } & FlowResult)> {
+  const priced = await withTransaction(async (db) => {
+    await db.query(TREASURY_LOCK);
+    const r = await db.query(
+      `SELECT type, status, final_score, policy_decision,
+              (status = 'PayoutFailed'
+               OR (status = 'Approved' AND payout_started_at IS NULL)
+               OR (status = 'Paying' AND ${STALE_PAYING_SQL})) AS retryable
+         FROM contributions WHERE id = $1 FOR UPDATE`,
+      [contributionId],
+    );
+    const row = r.rows[0];
+    if (!row) return { ok: false as const, status: 404, error: 'Not found' };
+    if (!row.retryable) return { ok: false as const, status: 409, error: `Cannot retry a payout in status "${row.status}"` };
+    if (row.final_score === null) return { ok: false as const, status: 409, error: 'No approved score' };
+    if (row.policy_decision === 'legacy') return { ok: false as const, status: 409, error: 'Legacy approval from the original app: not payable' };
+
+    const balance = await readTreasuryBalance({ fresh: true });
+    const quote = quotePage({ score: row.final_score, type: row.type as ContributionType, flags: [] }, await treasuryState(db, contributionId, balance), policy);
+    if (quote.amountBaseUnits <= 0) return { ok: false as const, status: 409, error: 'The treasury cannot afford a payout right now' };
+    await db.query(
+      `UPDATE contributions
+          SET status = 'Approved', quote_base_units = $2, reward_base_units = $2, quoted_at = NOW(),
+              treasury_snapshot_base_units = $3, payout_error = NULL, updated_at = NOW()
+        WHERE id = $1`,
+      [contributionId, quote.amountBaseUnits, balance],
     );
     return { ok: true as const, quote };
   });

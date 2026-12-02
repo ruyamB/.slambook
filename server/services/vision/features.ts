@@ -49,6 +49,12 @@ export interface VisualFeatures {
   textBlock: { x0: number; x1: number; y0: number; y1: number } | null;
   /** 64-bit perceptual hash, hex. */
   phash: string;
+  /**
+   * Fingerprint of where the handwriting sits (print removed), or null when there is
+   * too little handwriting to fingerprint. Two photos are the same contribution only
+   * when the page hash AND this print match (rubric.ts isPossibleDuplicate).
+   */
+  handPrint: string | null;
 }
 
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -310,6 +316,8 @@ export async function extractFeatures(input: Buffer): Promise<VisualFeatures> {
       ? { x0: round(textBlock.x0 / W, 3), x1: round(textBlock.x1 / W, 3), y0: round(textBlock.y0 / H, 3), y1: round(textBlock.y1 / H, 3) }
       : null,
     phash: await perceptualHash(input),
+    // Faint (pencil-like) pixels flip in and out with exposure, so the print uses the steadier ink.
+    handPrint: handCount / pageN >= HAND_HASH_MIN_INK ? handPrint(hand.map((h, i) => (h && kind[i] !== 2 ? 1 : 0)), W, H) : null,
   };
 }
 
@@ -378,9 +386,49 @@ function autocorrPeak(profile: number[], minLag: number, maxLag: number): number
   return clamp(peak);
 }
 
+/** Below this share of the page in hand ink there is nothing distinctive to fingerprint. */
+const HAND_HASH_MIN_INK = 0.006;
+
+/**
+ * Where the handwriting sits: the hand-ink mask as a 16×16 density grid, lightly
+ * smoothed and normalised to its densest cell, quantised to 4 bits per cell (64
+ * hex chars). Compared by cosine similarity (rubric.ts handPrintSimilarity), which is far
+ * steadier than a DCT hash of a binary mask under resizing, JPEG and exposure.
+ */
+function handPrint(hand: Uint8Array, W: number, H: number): string {
+  const S = 16;
+  const sum = new Float32Array(S * S), count = new Float32Array(S * S);
+  for (let y = 0; y < H; y++) {
+    const cy = Math.min(S - 1, Math.floor((y * S) / H));
+    for (let x = 0; x < W; x++) {
+      const c = cy * S + Math.min(S - 1, Math.floor((x * S) / W));
+      sum[c] += hand[y * W + x]; count[c]++;
+    }
+  }
+  const density = sum.map((v, i) => (count[i] ? v / count[i] : 0));
+  const smooth = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      let t = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy, xx = x + dx;
+        if (yy >= 0 && yy < S && xx >= 0 && xx < S) { const w = dx === 0 && dy === 0 ? 4 : 1; t += w * density[yy * S + xx]; n += w; }
+      }
+      smooth[y * S + x] = t / n;
+    }
+  }
+  const max = Math.max(...smooth) || 1;
+  return Array.from(smooth, (v) => Math.round((v / max) * 15).toString(16)).join('');
+}
+
 /** DCT perceptual hash: 32×32 greyscale, top-left 8×8 DCT terms against their median. */
 export async function perceptualHash(input: Buffer): Promise<string> {
   const px = await sharp(input, { failOn: 'none' }).rotate().greyscale().resize(32, 32, { fit: 'fill' }).raw().toBuffer();
+  return dctHash(px);
+}
+
+/** The DCT hash of any 32×32 single-channel map. */
+export function dctHash(px: ArrayLike<number>): string {
   const S = 32;
   const cos = Array.from({ length: 8 }, (_, u) => Array.from({ length: S }, (_, x) => Math.cos(((2 * x + 1) * u * Math.PI) / (2 * S))));
   const coeffs: number[] = [];

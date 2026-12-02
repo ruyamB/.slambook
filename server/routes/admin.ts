@@ -5,9 +5,8 @@ import { query } from '../db/index';
 import { issueAdminToken, requireAdmin, type AdminRequest } from '../middleware/admin';
 import { getTreasury, PAYOUT_NETWORK } from '../config/chain';
 import { usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward';
-import { runPayout } from '../services/payout/index';
 import { scoreContribution, recordTrainingExample } from '../services/scorer';
-import { approveAndPay, treasurySummary } from '../services/payoutFlow';
+import { approveAndPay, retryPayout, treasurySummary } from '../services/payoutFlow';
 import { applyMeaning, MEANING_RANGE } from '../services/rubric';
 
 const router = Router();
@@ -67,6 +66,7 @@ const ADMIN_SELECT = `
     c.reward_base_units::text as "rewardBaseUnits",
     c.payout_tx_id as "payoutTxId",
     c.payout_error as "payoutError",
+    c.payout_started_at as "payoutStartedAt",
     c.reject_reason as "rejectReason",
     c.submitted_at as "submittedAt",
     c.updated_at as "updatedAt"
@@ -154,9 +154,15 @@ router.post('/contributions/:id/approve', async (req: AdminRequest, res: Respons
   }
 });
 
-/** POST /api/admin/contributions/:id/retry-payout */
+/**
+ * POST /api/admin/contributions/:id/retry-payout
+ * For a failed, never-started or cut-off payout: re-prices against the treasury
+ * now (the failed reservation was released), then pays through x402.
+ */
 router.post('/contributions/:id/retry-payout', async (req: AdminRequest, res: Response) => {
-  const payout = await runPayout(String(req.params.id));
+  const result = await retryPayout(String(req.params.id));
+  if (!result.ok) return res.status(result.status).json({ paid: false, error: result.error });
+  const payout = result.payout!;
   if (!payout.ok) return res.status(payout.status).json({ paid: false, error: payout.error });
   return res.json({ paid: true, txId: payout.txId, amountBaseUnits: payout.amountBaseUnits });
 });
@@ -167,10 +173,11 @@ router.post('/contributions/:id/reject', async (req: AdminRequest, res: Response
   if (!data) return;
   const r = await query(
     `UPDATE contributions SET status = 'Rejected', reject_reason = $2, reviewed_at = NOW(), updated_at = NOW()
-      WHERE id = $1 AND status IN ('Scoring', 'In Review') RETURNING id`,
+      WHERE id = $1 AND (status IN ('Scoring', 'In Review', 'PayoutFailed') OR (status = 'Approved' AND payout_started_at IS NULL))
+      RETURNING id`,
     [req.params.id, data.reason],
   );
-  if (r.rowCount === 0) return res.status(409).json({ error: 'Only contributions awaiting review can be rejected' });
+  if (r.rowCount === 0) return res.status(409).json({ error: 'Only pages awaiting review, or whose payout failed or never started, can be rejected' });
   await query(
     `INSERT INTO validator_audits (contribution_id, agent_id, score, findings, consensus_reached)
      VALUES ($1, 'admin-review', 0, $2::jsonb, true)`,

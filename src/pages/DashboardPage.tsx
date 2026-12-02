@@ -143,6 +143,7 @@ function Uploader() {
       const quoted = formatUsdc(created.quoteBaseUnits);
       if (created.status === 'Paid') toast(`Paid ${formatUsdc(created.rewardBaseUnits)} USDC. The receipt is on the chain.`);
       else if (created.status === 'Rejected') toast(created.rejectReason ?? 'Nothing to pay for on this page.', 'alert');
+      else if (created.status === 'Approved' || created.status === 'Paying') toast(`Approved: ${formatUsdc(created.quoteBaseUnits)} USDC is on its way. The receipt appears in a few seconds.`);
       else if (created.status === 'PayoutFailed') toast('Approved, but the payout failed. It will be retried.', 'alert');
       else if (created.quoteBaseUnits && Number(created.quoteBaseUnits) > 0) toast(`Measured. You're quoted ${quoted} USDC; a person checks this one first.`);
       else toast('Measured. A person checks this one first.');

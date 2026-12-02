@@ -90,3 +90,41 @@ export function phashDistance(a: string, b: string): number {
 
 /** Near-identical photos of the same page (64-bit hash). */
 export const DUPLICATE_PHASH_DISTANCE = 6;
+/** Same layout of handwriting (cosine similarity of the hand-ink prints, 0–1). */
+export const DUPLICATE_HAND_SIMILARITY = 0.6;
+/** Same amount of handwriting (smaller ÷ larger hand-ink share). */
+export const DUPLICATE_HAND_AMOUNT_RATIO = 0.7;
+
+export interface PageHashes {
+  phash: string | null;
+  /** Hand-ink layout print (features.ts), null when there is too little handwriting. */
+  handPrint: string | null;
+  handInk: number;
+}
+
+/** Cosine similarity of two hand-ink prints (1 = same layout of handwriting). */
+export function handPrintSimilarity(a: string, b: string): number {
+  if (!a || !b || a.length !== b.length) return 0;
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = parseInt(a[i], 16), y = parseInt(b[i], 16);
+    dot += x * y; na += x * x; nb += y * y;
+  }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+/**
+ * The same contribution, photographed again: the page looks the same AND the
+ * handwriting sits in the same places AND there is about as much of it. The page
+ * hash alone is dominated by the print, so two readers' different notes on the
+ * same edition would match it; the handwriting checks keep those apart. Measured
+ * on the bundled sample: re-encoded/resized/re-exposed copies score 0.73–0.99
+ * layout similarity, another reader's notes on the same page 0.41.
+ * Pages with too little handwriting to fingerprint are never called duplicates.
+ */
+export function isPossibleDuplicate(a: PageHashes, b: PageHashes): boolean {
+  if (!a.phash || !b.phash || !a.handPrint || !b.handPrint) return false;
+  if (phashDistance(a.phash, b.phash) > DUPLICATE_PHASH_DISTANCE) return false;
+  const ratio = Math.min(a.handInk, b.handInk) / Math.max(a.handInk, b.handInk, 1e-9);
+  return ratio >= DUPLICATE_HAND_AMOUNT_RATIO && handPrintSimilarity(a.handPrint, b.handPrint) >= DUPLICATE_HAND_SIMILARITY;
+}

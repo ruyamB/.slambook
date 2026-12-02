@@ -113,11 +113,9 @@ export async function runPayout(contributionId: string): Promise<PayoutOutcome> 
     return { ok: true, txId: existing, amountBaseUnits: locked.amountBaseUnits };
   }
 
+  let receipt: Awaited<ReturnType<PayoutProvider['pay']>>;
   try {
-    const receipt = await provider.pay({ contributionId, payTo: locked.payTo, amountBaseUnits: locked.amountBaseUnits });
-    // The resource's afterSettle hook usually records this first; this is idempotent.
-    await recordSettlement({ contributionId, payTo: locked.payTo, ...receipt });
-    return { ok: true, txId: receipt.txId, amountBaseUnits: receipt.amountBaseUnits };
+    receipt = await provider.pay({ contributionId, payTo: locked.payTo, amountBaseUnits: locked.amountBaseUnits });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const settled = await settledTxId(contributionId);
@@ -130,4 +128,20 @@ export async function runPayout(contributionId: string): Promise<PayoutOutcome> 
     console.error(`[payout] ${contributionId} failed:`, message);
     return { ok: false, error: message, status: 502 };
   }
+
+  // The money has moved on-chain from here on. A bookkeeping failure must never turn
+  // this into PayoutFailed (a retry would pay twice): mark it Paid with the tx id.
+  try {
+    // The resource's afterSettle hook usually records this first; this is idempotent.
+    await recordSettlement({ contributionId, payTo: locked.payTo, ...receipt });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[payout] ${contributionId} settled on-chain (${receipt.txId}) but recording the receipt failed:`, message);
+    await query(
+      `UPDATE contributions SET status = 'Paid', payout_tx_id = $2, payout_error = $3, updated_at = NOW()
+        WHERE id = $1 AND status IN ('Paying', 'PayoutFailed')`,
+      [contributionId, receipt.txId, `Paid on-chain; receipt not recorded: ${message}`.slice(0, 1000)],
+    ).catch((e) => console.error(`[payout] ${contributionId} could not be marked Paid; tx ${receipt.txId}:`, e));
+  }
+  return { ok: true, txId: receipt.txId, amountBaseUnits: receipt.amountBaseUnits };
 }

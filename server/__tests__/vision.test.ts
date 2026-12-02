@@ -2,7 +2,7 @@ import { describe, expect, it, beforeAll } from 'vitest';
 import sharp from 'sharp';
 import { extractFeatures, perceptualHash, type VisualFeatures } from '../services/vision/features';
 import { scoreFeatures, featureVector } from '../services/vision/score';
-import { phashDistance, DUPLICATE_PHASH_DISTANCE } from '../services/rubric';
+import { phashDistance, isPossibleDuplicate, DUPLICATE_PHASH_DISTANCE } from '../services/rubric';
 import { fit, predictInputs, crossValidate, type Example } from '../../scripts/train-scorer';
 
 /** A synthetic photo of a printed page: cream paper on a dark table, 22 lines of "type". */
@@ -72,6 +72,46 @@ describe('visual classifier', () => {
     const again = await sharp(annotatedBytes).resize(700).modulate({ brightness: 1.05 }).jpeg({ quality: 70 }).toBuffer();
     const d = phashDistance(await perceptualHash(annotatedBytes), await perceptualHash(again));
     expect(d).toBeLessThanOrEqual(DUPLICATE_PHASH_DISTANCE);
+  });
+
+  it('does not call different readers\' notes on the same printed page duplicates', async () => {
+    // Same edition, same page, a second reader: notes in other places and colours.
+    const OTHER_NOTES = `
+      <g fill="none" stroke="#1d3fb5" stroke-width="3" stroke-linecap="round">
+        ${Array.from({ length: 7 }, (_, i) => `<path d="M680 ${250 + i * 60} q 12 -18 24 0 t 24 0 t 24 0"/>`).join('')}
+        <path d="M168 508 L 600 508"/>
+        <path d="M168 664 L 560 664"/>
+      </g>
+      <g fill="none" stroke="#b3202e" stroke-width="3">
+        <path d="M200 120 q 14 -20 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0"/>
+        <circle cx="110" cy="860" r="40"/>
+      </g>`;
+    const other = await extractFeatures(await render(pageSvg(OTHER_NOTES)));
+    expect(isPossibleDuplicate(annotated, other)).toBe(false);
+  });
+
+  it('a matching page hash is not enough: where and how much handwriting must match too', () => {
+    // Real photos of one edition can share a page hash (the print dominates it):
+    // the bundled printed and annotated samples differ by just 6 bits.
+    const page = 'bd7dd09dc2864187';
+    expect(phashDistance(page, 'bc7dd0bd82864996')).toBe(DUPLICATE_PHASH_DISTANCE);
+    const left = 'f'.repeat(8) + '0'.repeat(8); // notes down the left margin, 16 rows
+    const right = '0'.repeat(8) + 'f'.repeat(8); // notes down the right margin
+    const notesLeft = left.repeat(4), notesRight = right.repeat(4);
+    expect(isPossibleDuplicate({ phash: page, handPrint: notesLeft, handInk: 0.013 }, { phash: page, handPrint: notesRight, handInk: 0.013 })).toBe(false);
+    expect(isPossibleDuplicate({ phash: page, handPrint: notesLeft, handInk: 0.013 }, { phash: page, handPrint: notesLeft, handInk: 0.005 })).toBe(false);
+    expect(isPossibleDuplicate({ phash: page, handPrint: notesLeft, handInk: 0.013 }, { phash: page, handPrint: notesLeft, handInk: 0.012 })).toBe(true);
+  });
+
+  it('still catches the same annotated photo sent again (re-encoded, resized, brighter)', async () => {
+    const again = await extractFeatures(await sharp(annotatedBytes).resize(700).modulate({ brightness: 1.06 }).jpeg({ quality: 70 }).toBuffer());
+    expect(annotated.handPrint).not.toBeNull();
+    expect(isPossibleDuplicate(annotated, again)).toBe(true);
+  });
+
+  it('never fingerprints a page without handwriting', () => {
+    expect(printed.handPrint).toBeNull();
+    expect(isPossibleDuplicate(printed, annotated)).toBe(false);
   });
 
   it('uses a trained model when one is present', () => {
