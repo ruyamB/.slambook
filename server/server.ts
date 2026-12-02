@@ -6,6 +6,7 @@ import protectedRouter from './routes/protected';
 import settlementsRouter from './routes/settlements';
 import usersRouter from './routes/users';
 import adminRouter from './routes/admin';
+import statsRouter from './routes/stats';
 import { query } from './db/index';
 import { getTreasury, resolveApiBaseUrl } from './config/chain';
 import { mountRewardResource } from './x402/rewardResource';
@@ -96,6 +97,7 @@ app.use('/api/users', usersRouter);
 app.use('/api/contributions', contributionsRouter);
 app.use('/api/protected', protectedRouter);
 app.use('/api/settlements', settlementsRouter);
+app.use('/api/stats', statsRouter);
 app.use('/api/admin', adminRouter);
 
 // ── x402 reward resource: the treasury pays contributors through a real x402 v2 exchange.

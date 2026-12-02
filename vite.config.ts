@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -10,6 +11,7 @@ export default defineConfig({
     'process.env': {},
   },
   resolve: {
+    alias: { '@': path.resolve(__dirname, './src') },
     mainFields: ['module', 'browser', 'main'],
   },
   optimizeDeps: {

@@ -39,14 +39,15 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
   render() {
     if (this.state.hasError) {
       return (
-        <div className="grid min-h-dvh place-items-center bg-[linear-gradient(180deg,#9fc2ec,#d4cdf4)] p-6 text-center text-ink">
-          <div>
-            <p className="pixel text-7xl">something broke</p>
-            <p className="whisper mt-2 text-2xl text-ink-soft">the dream slipped.</p>
-            <p className="mx-auto mt-4 max-w-md text-base">{this.state.error?.message || 'Something broke while drawing the page.'}</p>
-            <button onClick={() => { window.location.href = '/'; }} className="rpg rpg-dream mt-6 text-xl">
-              <span className="cursor" aria-hidden />
-              <span>Wake up again</span>
+        <div className="flex min-h-dvh items-center justify-center bg-canvas p-6">
+          <div className="max-w-md">
+            <h1 className="text-3xl font-semibold tracking-tight">Something went wrong.</h1>
+            <p className="mt-3 text-muted-foreground">{this.state.error?.message || 'The page failed to load.'}</p>
+            <button
+              onClick={() => { window.location.href = '/'; }}
+              className="mt-6 inline-flex h-10 items-center rounded-lg bg-primary px-4 font-medium text-primary-foreground hover:bg-primary/85"
+            >
+              Reload Slambook
             </button>
           </div>
         </div>

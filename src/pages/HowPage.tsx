@@ -1,22 +1,31 @@
 import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { DIMENSION_LABELS } from '../types/slambook';
-import { DreamIn, Eye, Rainbow, Sparkle } from '../components/dream';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { DIMENSION_LABELS } from '@/types/slambook';
 
-/** Weight of each mark for margin notes, in percent (mirrors TYPE_WEIGHTS.marginalia in server/services/rubric.ts). */
-const MARGIN_WEIGHT: Record<keyof typeof DIMENSION_LABELS, number> = {
-  handwriting: 30, margins: 30, effort: 20, visualCharacter: 10, temporalDepth: 10, photoQuality: 0,
+/** Weights per upload type, in percent (mirrors TYPE_WEIGHTS in server/services/rubric.ts). */
+const WEIGHTS: Record<Exclude<keyof typeof DIMENSION_LABELS, 'photoQuality'>, [number, number, number]> = {
+  handwriting: [30, 25, 35],
+  margins: [30, 15, 10],
+  effort: [20, 30, 10],
+  visualCharacter: [10, 20, 10],
+  temporalDepth: [10, 10, 35],
+};
+const MEASURES: Record<keyof typeof WEIGHTS, string> = {
+  handwriting: 'Share of the page in your handwriting, not print',
+  margins: 'Ink outside the printed block',
+  effort: 'How much is marked, and how far it reaches',
+  visualCharacter: 'Pen colours, underlines, doodles',
+  temporalDepth: 'Paper age and layers of marking',
 };
 
-const DIM_HELP: Record<keyof typeof DIMENSION_LABELS, string> = {
-  handwriting: 'How much of the page is your writing, not the print.',
-  effort: 'How much is marked, and how far across the page it reaches.',
-  margins: 'Ink out in the margins, beyond the printed block.',
-  visualCharacter: 'Pen colours, underlines, doodles.',
-  temporalDepth: 'Paper age and layers: pencil, several pens, years of reading.',
-  photoQuality: 'Sharp, bright, no glare. It scales confidence and costs at most 15%.',
-};
+const STEPS = [
+  ['Measure', 'Your photo is measured on our server in about a second. No AI model reads it.'],
+  ['Quote', 'The treasury prices the page from its current balance and sets the amount aside.'],
+  ['Decide', 'Clean pages within the limits are approved automatically. Everything else goes to a reviewer.'],
+  ['Pay', 'The treasury pays your wallet over x402. The facilitator settles it on Algorand and pays the fee.'],
+] as const;
 
 export default function HowPage() {
   const { hash } = useLocation();
@@ -25,99 +34,92 @@ export default function HowPage() {
   }, [hash]);
 
   return (
-    <div className="mx-auto max-w-5xl px-5 pt-10 pb-16 sm:px-10">
-      <DreamIn>
-        <h1 className="pixel text-[clamp(3.2rem,9vw,7rem)]">how it pays</h1>
-        <p className="whisper mt-1 text-2xl text-ink-soft">a short dream about money.</p>
-      </DreamIn>
+    <div className="bg-canvas">
+      <div className="mx-auto flex max-w-4xl flex-col gap-8 px-5 py-14 sm:px-8">
+        <header className="max-w-2xl">
+          <h1 className="display text-5xl">How it works</h1>
+          <p className="mt-4 text-lg text-muted-foreground">From photo to USDC in four steps, usually in under fifteen seconds.</p>
+        </header>
 
-      <section className="mt-12 grid gap-6 md:grid-cols-[1.1fr_1fr]" aria-labelledby="money">
-        <div className="rpg block cursor-default !p-6 !normal-case !tracking-normal hover:!translate-y-0">
-          <h2 id="money" className="pixel text-4xl">the math</h2>
-          <p className="pixel num mt-4 text-[clamp(1.8rem,4vw,2.8rem)] text-dream-deep">score × 0.01 × type</p>
-          <ul className="mt-4 grid gap-1 font-sans text-lg font-bold">
-            <li className="flex justify-between"><span>Margin notes</span><span className="num">×1.45</span></li>
-            <li className="flex justify-between"><span>Inscription</span><span className="num">×1.2</span></li>
-            <li className="flex justify-between"><span>Whole page</span><span className="num">×1</span></li>
-          </ul>
-          <p className="whisper mt-4 text-xl text-ink-soft [text-shadow:none]">75 / 100 on margin notes → 1.0875 USDC</p>
-        </div>
-        <div className="cloudpane relative overflow-hidden p-6">
-          <Rainbow className="absolute -top-2 -right-6 w-36 opacity-80" />
-          <h2 className="pixel text-4xl">the payment</h2>
-          <p className="mt-4 max-w-[52ch] text-lg">
-            When a reviewer approves your score, the Slambook treasury pays you through <b>x402</b>, the open HTTP payment protocol. The USDC settles on <b>Algorand testnet</b>, and your page links to the receipt.
-          </p>
-          <p className="mt-3 max-w-[52ch] text-lg">Your wallet accepts testnet USDC once (asset 10458941). The dashboard asks with one tap.</p>
-        </div>
-      </section>
+        <Card>
+          <CardContent>
+            <ol className="grid gap-6 sm:grid-cols-2">
+              {STEPS.map(([title, body], i) => (
+                <li key={title} className="flex gap-4">
+                  <span className="num flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-sm font-semibold text-accent-foreground">{i + 1}</span>
+                  <div>
+                    <h2 className="font-semibold">{title}</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">{body}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </CardContent>
+        </Card>
 
-      <section className="mt-16" aria-labelledby="marks">
-        <div className="flex items-end gap-4">
-          <h2 id="marks" className="pixel text-5xl">the six marks</h2>
-          <Eye className="mb-1 w-14" />
-        </div>
-        <p className="mt-2 max-w-[60ch] text-lg">No AI model reads your page. We measure the photo itself, in about a second, and turn six marks into a score. Each type weighs them differently. Then a person reads it and adds up to ±20 for meaning: does it talk back to the book, have an idea, sound like you? Nobody is paid until a person has looked.</p>
-        {/* One RPG stat sheet: each mark, what it means, and its weight in margin notes. */}
-        <div className="cloudpane mt-8 p-5 sm:p-7">
-          <div className="flex items-baseline justify-between border-b-2 border-dotted border-ink/30 pb-3">
-            <p className="label text-xs text-ink-soft">mark</p>
-            <p className="label text-xs text-ink-soft">weight in margin notes</p>
-          </div>
-          <dl className="divide-y-2 divide-dotted divide-ink/20">
-            {(Object.keys(DIMENSION_LABELS) as (keyof typeof DIMENSION_LABELS)[]).map((k, i) => (
-              <div key={k} className="grid gap-1 py-3.5 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-6">
-                <div>
-                  <dt className="flex items-center gap-2">
-                    <Sparkle className="size-3.5 text-dream" delay={i * 0.3} />
-                    <span className="pixel text-2xl">{DIMENSION_LABELS[k]}</span>
-                  </dt>
-                  <dd className="mt-0.5 text-base">{DIM_HELP[k]}</dd>
-                </div>
-                <dd className="flex items-center gap-1" aria-label={k === 'photoQuality' ? 'scales confidence' : `${MARGIN_WEIGHT[k]} percent`}>
-                  {k === 'photoQuality' ? (
-                    <span className="label text-[0.68rem] text-ink-soft">scales confidence</span>
-                  ) : (
-                    <>
-                      {Array.from({ length: 10 }, (_, p) => (
-                        <motion.span
-                          key={p}
-                          className={`h-3 w-2 rounded-[2px] ${p < Math.round(MARGIN_WEIGHT[k] / 10) ? 'bg-ink' : 'bg-haze'}`}
-                          initial={false}
-                          whileInView={{ scaleY: [0.4, 1] }}
-                          viewport={{ once: true }}
-                          transition={{ delay: p * 0.03 }}
-                        />
-                      ))}
-                      <span className="label num ml-2 w-9 text-right text-xs">{MARGIN_WEIGHT[k]}%</span>
-                    </>
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <div className="mt-2 grid gap-1 border-t-2 border-ink/30 pt-4 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-6">
-            <div>
-              <p className="flex items-center gap-2">
-                <Sparkle className="size-3.5 text-dream-deep" twinkle={false} />
-                <span className="pixel text-2xl">meaning</span>
-              </p>
-              <p className="mt-0.5 text-base">Talking back to the text, an idea, a person, real names and dates. Pixels can't see this, so a person judges it.</p>
-            </div>
-            <p className="pixel num text-3xl text-dream-deep">±20</p>
-          </div>
-        </div>
-      </section>
+        <Card>
+          <CardHeader><CardTitle>What a page earns</CardTitle></CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <p className="num rounded-lg bg-canvas px-4 py-3 text-lg">
+              score × 0.01 USDC × type × treasury health
+            </p>
+            <ul className="grid gap-2 text-sm text-muted-foreground sm:grid-cols-3">
+              <li><span className="num font-medium text-foreground">×1.45</span> margin notes</li>
+              <li><span className="num font-medium text-foreground">×1.2</span> inscriptions</li>
+              <li><span className="num font-medium text-foreground">×1</span> whole pages</li>
+            </ul>
+            <p className="text-sm text-muted-foreground">
+              Treasury health runs from 0.25× when it is nearly empty to 2× when it is full. No page takes more than 3% of what is available, and any page with real handwriting earns at least 0.02 USDC while funds last.
+            </p>
+          </CardContent>
+        </Card>
 
-      <section id="privacy" className="cloudpane mt-16 scroll-mt-28 p-6" aria-labelledby="privacy-h">
-        <h2 id="privacy-h" className="pixel text-4xl">privacy</h2>
-        <ul className="mt-4 grid max-w-[65ch] list-disc gap-2 pl-5 text-lg">
-          <li>We store your wallet address, the photos you upload, and their scores.</li>
-          <li>Photos are measured on our own server and seen by the reviewer. They never leave Slambook and are never shown publicly.</li>
-          <li>Payouts are public on the blockchain, like every Algorand transaction.</li>
-          <li>We never hold your keys. Your wallet signs everything.</li>
-        </ul>
-      </section>
+        <Card>
+          <CardHeader><CardTitle>The six marks</CardTitle></CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Mark</TableHead>
+                  <TableHead className="max-sm:hidden">Measures</TableHead>
+                  <TableHead className="text-right">Notes</TableHead>
+                  <TableHead className="text-right">Page</TableHead>
+                  <TableHead className="text-right">Inscr.</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(Object.keys(WEIGHTS) as (keyof typeof WEIGHTS)[]).map((k) => (
+                  <TableRow key={k}>
+                    <TableCell className="font-medium">{DIMENSION_LABELS[k]}</TableCell>
+                    <TableCell className="text-muted-foreground max-sm:hidden">{MEASURES[k]}</TableCell>
+                    {WEIGHTS[k].map((w, i) => <TableCell key={i} className="num text-right">{w}%</TableCell>)}
+                  </TableRow>
+                ))}
+                <TableRow>
+                  <TableCell className="font-medium">{DIMENSION_LABELS.photoQuality}</TableCell>
+                  <TableCell className="text-muted-foreground max-sm:hidden">Sharpness, exposure, glare</TableCell>
+                  <TableCell colSpan={3} className="text-right text-muted-foreground">up to −15%</TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+            <p className="mt-4 text-sm text-muted-foreground">
+              Pixels can't tell whether a note is clever. When a page goes to review, a person adds up to ±20 points for meaning.
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card id="privacy" className="scroll-mt-24">
+          <CardHeader><CardTitle>Privacy</CardTitle></CardHeader>
+          <CardContent>
+            <ul className="flex flex-col gap-2 text-sm text-muted-foreground">
+              <li>We store your wallet address, your photos and their scores.</li>
+              <li>Photos are measured on our server and seen only by reviewers. They are never public.</li>
+              <li>Payouts are public on Algorand, like every transaction.</li>
+              <li>We never hold your keys. Your wallet signs everything.</li>
+            </ul>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

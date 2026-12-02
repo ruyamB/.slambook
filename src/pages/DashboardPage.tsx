@@ -1,325 +1,370 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { AnimatePresence, motion, useReducedMotionConfig as useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, Plus, RotateCcw } from 'lucide-react';
-import { useSlambookAuth } from '../hooks/useSlambookAuth';
-import { PaidSeal, Rpg, StatusTrack, useToast } from '../components/ui';
-import { reasonText } from '../lib/payoutReasons';
-import { DreamIn, Eye, Sparkle } from '../components/dream';
-import { ALGORAND, formatUsdc } from '../config/algorand';
-import type { ContributionType, SlambookContribution } from '../types/slambook';
+import { ExternalLink, FileImage, ImageUp, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Separator } from '@/components/ui/separator';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { PayoutTrack, StatusBadge } from '@/components/status';
+import { useSlambookAuth } from '@/hooks/useSlambookAuth';
+import { reasonText } from '@/lib/payoutReasons';
+import { ALGORAND, formatUsdc } from '@/config/algorand';
+import { DIMENSION_LABELS, type ContributionType, type Dimension, type SlambookContribution } from '@/types/slambook';
+import { cn } from '@/lib/utils';
 
-const TYPES: { id: ContributionType; label: string; hint: string }[] = [
-  { id: 'marginalia', label: 'Margin notes', hint: '×1.45' },
-  { id: 'pages', label: 'Whole page', hint: '×1' },
-  { id: 'memory', label: 'Inscription', hint: '×1.2' },
+const TYPES: { id: ContributionType; label: string; multiplier: string }[] = [
+  { id: 'marginalia', label: 'Margin notes', multiplier: '×1.45' },
+  { id: 'pages', label: 'Whole page', multiplier: '×1' },
+  { id: 'memory', label: 'Inscription', multiplier: '×1.2' },
 ];
+const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t.id, t.label])) as Record<ContributionType, string>;
+
+/** What the page earned, or what it was quoted while it waits. */
+function amountOf(c: SlambookContribution): { value: string | null; settled: boolean } {
+  if (c.status === 'Paid') return { value: c.rewardBaseUnits, settled: true };
+  if (c.quoteBaseUnits && Number(c.quoteBaseUnits) > 0) return { value: c.quoteBaseUnits, settled: false };
+  return { value: null, settled: false };
+}
 
 export default function DashboardPage() {
-  const { ready, walletAddress, contributions, usdcBaseUnits, usdcOptedIn, enableUsdc, authError, clearError } = useSlambookAuth();
-  const toast = useToast();
-
-  useEffect(() => {
-    if (authError) {
-      toast(authError, 'alert');
-      clearError();
-    }
-  }, [authError, toast, clearError]);
-
+  const { ready, walletAddress, contributions, usdcBaseUnits, usdcOptedIn, enableUsdc } = useSlambookAuth();
   if (ready && !walletAddress) return <Navigate to="/" replace />;
 
   const earned = contributions.filter((c) => c.status === 'Paid').reduce((s, c) => s + Number(c.rewardBaseUnits ?? 0), 0);
+  const waiting = contributions.filter((c) => ['In Review', 'Approved', 'Paying'].includes(c.status));
+  const latest = contributions[0];
 
   return (
-    <div className="mx-auto max-w-6xl px-5 pt-8 pb-16 sm:px-10">
-      <header className="flex flex-wrap items-end justify-between gap-6">
-        <DreamIn>
-          <h1 className="pixel text-[clamp(3rem,8vw,6rem)]">my pages</h1>
-          <p className="whisper text-2xl text-ink-soft">welcome back.</p>
-        </DreamIn>
-        <dl className="flex gap-8">
+    <div className="bg-canvas">
+      <div className="mx-auto flex max-w-7xl flex-col gap-6 px-5 py-10 sm:px-8">
+        <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <dt className="label text-xs text-ink-soft">Earned</dt>
-            <dd className="pixel num text-4xl">{formatUsdc(earned)}<span className="label ml-1 text-[0.55em] tracking-wider">USDC</span></dd>
+            <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
+            <p className="mt-1 text-muted-foreground">Upload a page you wrote in. Paid in USDC when it clears.</p>
           </div>
-          <div>
-            <dt className="label text-xs text-ink-soft">In wallet</dt>
-            <dd className="pixel num text-4xl">{formatUsdc(usdcBaseUnits)}<span className="label ml-1 text-[0.55em] tracking-wider">USDC</span></dd>
-          </div>
-        </dl>
-      </header>
+        </header>
 
-      {usdcOptedIn === false && <UsdcStrip onEnable={enableUsdc} />}
+        <Card className="py-0">
+          <dl className="grid grid-cols-2 lg:grid-cols-4">
+            <Stat label="Earned" value={formatUsdc(earned)} unit="USDC" />
+            <Stat label="In wallet" value={usdcBaseUnits === null ? null : formatUsdc(usdcBaseUnits)} unit="USDC" />
+            <Stat label="Waiting" value={String(waiting.length)} unit={waiting.length === 1 ? 'page' : 'pages'} />
+            <Stat label="Submitted" value={String(contributions.length)} unit={contributions.length === 1 ? 'page' : 'pages'} />
+          </dl>
+        </Card>
 
-      <Uploader />
+        {usdcOptedIn === false && <EnableUsdc onEnable={enableUsdc} />}
 
-      <section className="mt-14" aria-label="Your uploads">
-        <h2 className="whisper text-2xl text-ink-soft">memories you've sent</h2>
-        {contributions.length === 0 ? (
-          <div className="mt-4 grid min-h-40 place-items-center rounded-2xl border-2 border-dashed border-ink/30 bg-cloud/40 p-8 text-center">
-            <p className="pixel text-3xl text-ink-soft">your first page will float here</p>
-          </div>
-        ) : (
-          <ul className="mt-5 grid gap-6 md:grid-cols-2">
-            <AnimatePresence initial={false}>
-              {contributions.map((c, i) => (
-                <PageMemory key={c.id} c={c} i={i} />
-              ))}
-            </AnimatePresence>
-          </ul>
-        )}
-      </section>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+          <Uploader />
+          <LatestResult c={latest} />
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Your pages</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {contributions.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon"><FileImage /></EmptyMedia>
+                  <EmptyTitle>No pages yet</EmptyTitle>
+                  <EmptyDescription>Upload your first one above.</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <PagesTable rows={contributions} />
+            )}
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }
 
-function UsdcStrip({ onEnable }: { onEnable: () => Promise<boolean> }) {
-  const [busy, setBusy] = useState(false);
-  const toast = useToast();
+function Stat({ label, value, unit }: { label: string; value: string | null; unit: string }) {
   return (
-    <motion.div
-      initial={{ y: -8 }}
-      animate={{ y: 0 }}
-      className="rpg mt-8 flex w-full cursor-default flex-wrap items-center justify-between gap-4 !normal-case !tracking-normal hover:!translate-y-0"
-    >
-      <span className="flex items-center gap-3">
-        <Sparkle className="size-5 text-dream" twinkle={false} />
-        <span className="font-sans text-lg font-bold">One tap so your wallet can receive USDC.</span>
-      </span>
-      <Rpg
-        tone="dream"
-        busy={busy}
-        onClick={async () => {
-          setBusy(true);
-          if (await onEnable()) toast('USDC payouts are on.');
-          setBusy(false);
-        }}
-      >
-        Turn on USDC
-      </Rpg>
-    </motion.div>
+    <div className="flex flex-col gap-1 border-border px-6 py-5 not-first:border-l max-lg:[&:nth-child(3)]:border-l-0 max-lg:[&:nth-child(n+3)]:border-t">
+      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dd className="flex items-baseline gap-1.5">
+        {value === null ? <Skeleton className="h-8 w-24" /> : <span className="figure text-[1.75rem] font-semibold tracking-tight">{value}</span>}
+        <span className="text-sm text-muted-foreground">{unit}</span>
+      </dd>
+    </div>
   );
 }
 
-// ── The door in the clouds ─────────────────────────────────────────
+function EnableUsdc({ onEnable }: { onEnable: () => Promise<boolean> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Alert>
+      <AlertTitle>Enable USDC to get paid</AlertTitle>
+      <AlertDescription>Your wallet needs a one-time opt-in to testnet USDC before it can receive payouts.</AlertDescription>
+      <AlertAction>
+        <Button
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            if (await onEnable()) toast.success('USDC enabled');
+            setBusy(false);
+          }}
+        >
+          {busy && <Spinner data-icon="inline-start" />}
+          Enable USDC
+        </Button>
+      </AlertAction>
+    </Alert>
+  );
+}
+
 function Uploader() {
   const { uploadPage } = useSlambookAuth();
-  const toast = useToast();
-  const reduce = useReducedMotion();
   const input = useRef<HTMLInputElement>(null);
   const [type, setType] = useState<ContributionType>('marginalia');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [details, setDetails] = useState(false);
   const [title, setTitle] = useState('');
-  const [author, setAuthor] = useState('');
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const choose = (f: File | undefined) => {
     if (!f) return;
-    if (!f.type.startsWith('image/')) return toast("That isn't a photo.", 'alert');
+    if (!f.type.startsWith('image/')) return void toast.error('Choose a photo (JPEG, PNG or WebP).');
     setFile(f);
     setPreview(URL.createObjectURL(f));
   };
-
-  const reset = () => {
+  const clear = () => {
     setFile(null);
     setPreview(null);
     setTitle('');
-    setAuthor('');
-    setDetails(false);
     if (input.current) input.current.value = '';
   };
 
-  const send = async () => {
+  const submit = async () => {
     if (!file) return;
     setBusy(true);
-    const created = await uploadPage({ type, file, title: title.trim() || undefined, author: author.trim() || undefined });
+    const created = await uploadPage({ type, file, title: title.trim() || undefined });
     setBusy(false);
-    if (created) {
-      const quoted = formatUsdc(created.quoteBaseUnits);
-      if (created.status === 'Paid') toast(`Paid ${formatUsdc(created.rewardBaseUnits)} USDC. The receipt is on the chain.`);
-      else if (created.status === 'Rejected') toast(created.rejectReason ?? 'Nothing to pay for on this page.', 'alert');
-      else if (created.status === 'Approved' || created.status === 'Paying') toast(`Approved: ${formatUsdc(created.quoteBaseUnits)} USDC is on its way. The receipt appears in a few seconds.`);
-      else if (created.status === 'PayoutFailed') toast('Approved, but the payout failed. It will be retried.', 'alert');
-      else if (created.status === 'Scoring') toast("We couldn't measure this photo. A reviewer will look at it, or try a sharper, brighter shot.", 'alert');
-      else if (created.quoteBaseUnits && Number(created.quoteBaseUnits) > 0) toast(`Measured. You're quoted ${quoted} USDC; a person checks this one first.`);
-      else toast('Measured. A person checks this one first.');
-      reset();
-    }
+    if (!created) return;
+    const quoted = formatUsdc(created.quoteBaseUnits);
+    if (created.status === 'Approved' || created.status === 'Paying') toast.success(`Approved. ${quoted} USDC is on its way.`);
+    else if (created.status === 'Paid') toast.success(`Paid ${formatUsdc(created.rewardBaseUnits)} USDC.`);
+    else if (created.status === 'Rejected') toast.error(created.rejectReason ?? 'Nothing to pay for on this page.');
+    else if (created.status === 'Scoring') toast.error("This photo couldn't be measured. Try a sharper, brighter shot.");
+    else toast(`Quoted ${quoted} USDC. A reviewer checks this one first.`);
+    clear();
   };
 
   return (
-    <section className="mt-8 grid items-stretch gap-6 lg:grid-cols-[1.4fr_1fr]" aria-label="Upload a page">
-      <motion.label
-        htmlFor="page-photo"
-        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(e) => { e.preventDefault(); setDrag(false); choose(e.dataTransfer.files?.[0]); }}
-        animate={{ scale: drag ? 1.02 : 1 }}
-        whileHover={reduce ? undefined : { scale: 1.01 }}
-        transition={{ type: 'spring', stiffness: 220, damping: 20 }}
-        className="group relative isolate flex min-h-[24rem] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-t-[12rem] rounded-b-2xl border-[3px] border-ink bg-[radial-gradient(ellipse_at_50%_35%,#ffffff,#e8e6fb_55%,#cfc3f2)] p-8 text-center shadow-[inset_0_0_0_4px_#fbfbff,0_0_60px_-10px_rgb(255_255_255/0.9),0_30px_60px_-30px_rgb(42_39_102/0.6)]"
-      >
-        <input ref={input} id="page-photo" type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => choose(e.target.files?.[0])} />
-        {/* light spilling through the door */}
-        <motion.span
-          className="absolute inset-x-10 top-10 bottom-0 -z-10 rounded-t-full bg-[radial-gradient(ellipse_at_50%_20%,rgb(255_255_255/0.95),transparent_70%)]"
-          animate={reduce ? undefined : { opacity: drag ? 1 : [0.55, 0.9, 0.55] }}
-          transition={{ duration: 5, repeat: Infinity, ease: 'easeInOut' }}
-          aria-hidden
-        />
-        {preview ? (
-          <>
-            <motion.img
-              src={preview}
-              alt="Your page"
-              initial={{ scale: 0.9, rotate: -4 }}
-              animate={{ scale: 1, rotate: busy ? [-3, 3, -3] : -2 }}
-              transition={busy ? { duration: 3, repeat: Infinity, ease: 'easeInOut' } : { type: 'spring', stiffness: 200, damping: 16 }}
-              className="memory max-h-56 w-auto object-contain"
-            />
-            <p className="pixel mt-5 text-3xl">{busy ? 'sending it up…' : 'ready.'}</p>
-            <p className="mt-1 max-w-full truncate text-sm text-ink-soft">{file?.name}</p>
-          </>
-        ) : (
-          <>
-            <Sparkle className="absolute top-14 left-[22%] size-5 text-dream" delay={0.2} />
-            <Sparkle className="absolute top-24 right-[20%] size-4 text-cloud" delay={1.1} />
-            <Sparkle className="absolute bottom-20 left-[18%] size-3 text-ink-soft" delay={0.7} />
-            <p className="pixel text-[clamp(2.6rem,6vw,4.5rem)] transition-transform duration-500 group-hover:-translate-y-1">upload a page</p>
-            <p className="whisper mt-1 text-2xl text-ink-soft">{drag ? 'let it go…' : 'open the door'}</p>
-            <p className="label mt-4 text-xs text-ink-soft">tap to take a photo · or drop one here</p>
-          </>
-        )}
-      </motion.label>
+    <Card>
+      <CardHeader>
+        <CardTitle>Submit a page</CardTitle>
+        <CardDescription>A clear photo of one page with your handwriting on it.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <FieldGroup>
+          <label
+            htmlFor="page-photo"
+            onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+            onDragLeave={() => setDrag(false)}
+            onDrop={(e) => { e.preventDefault(); setDrag(false); choose(e.dataTransfer.files?.[0]); }}
+            className={cn(
+              'relative flex min-h-48 cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-dashed border-input bg-canvas text-center transition-colors hover:border-primary/60 hover:bg-accent focus-within:ring-2 focus-within:ring-ring',
+              drag && 'border-primary bg-accent',
+            )}
+          >
+            {preview ? (
+              <>
+                <img src={preview} alt="Selected page" className="absolute inset-0 size-full object-contain p-2" />
+                <Button type="button" variant="secondary" size="icon-sm" className="absolute top-2 right-2" aria-label="Remove photo" onClick={(e) => { e.preventDefault(); clear(); }}>
+                  <X />
+                </Button>
+              </>
+            ) : (
+              <>
+                <ImageUp className="size-6 text-muted-foreground" aria-hidden />
+                <span className="font-medium">Drop a photo or browse</span>
+                <span className="text-sm text-muted-foreground">JPEG, PNG or WebP, up to 4 MB</span>
+              </>
+            )}
+            <input ref={input} id="page-photo" type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => choose(e.target.files?.[0])} />
+          </label>
 
-      <div className="flex flex-col gap-4">
-        <fieldset>
-          <legend className="label mb-2 text-xs text-ink-soft">What's on it?</legend>
-          <div className="grid gap-2">
-            {TYPES.map((t) => {
-              const on = type === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setType(t.id)}
-                  className={`relative flex items-center justify-between rounded-xl px-4 py-3 text-left transition-colors ${on ? 'text-cloud' : 'bg-cloud/60 hover:bg-cloud'}`}
-                >
-                  {on && <motion.span layoutId="type-pill" className="absolute inset-0 -z-0 rounded-xl bg-ink" transition={{ type: 'spring', stiffness: 380, damping: 30 }} />}
-                  <span className="pixel relative text-2xl">{t.label}</span>
-                  <span className="label num relative text-xs opacity-80">{t.hint}</span>
-                </button>
-              );
-            })}
-          </div>
-        </fieldset>
+          <Field>
+            <FieldLabel>What's on it</FieldLabel>
+            <ToggleGroup type="single" variant="outline" value={type} onValueChange={(v) => v && setType(v as ContributionType)} className="w-full">
+              {TYPES.map((t) => (
+                <ToggleGroupItem key={t.id} value={t.id} className="flex-1 gap-1.5">
+                  {t.label}<span className="num text-xs text-muted-foreground">{t.multiplier}</span>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </Field>
 
-        <AnimatePresence initial={false}>
-          {details ? (
-            <motion.div key="d" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="grid gap-2 overflow-hidden p-1">
-              <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Book title" maxLength={300} className="field" />
-              <input value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="Author" maxLength={200} className="field" />
-            </motion.div>
-          ) : (
-            <motion.button key="b" type="button" onClick={() => setDetails(true)} className="label flex items-center gap-2 self-start text-xs hover:underline">
-              <Plus className="size-4" strokeWidth={2.5} /> add the book's title (optional)
-            </motion.button>
-          )}
-        </AnimatePresence>
+          <Field>
+            <FieldLabel htmlFor="page-title">Book title <span className="font-normal text-muted-foreground">(optional)</span></FieldLabel>
+            <Input id="page-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={300} placeholder="e.g. Pride and Prejudice" />
+          </Field>
 
-        <div className="mt-auto grid gap-2">
-          <Rpg tone="dream" className="w-full justify-center py-5 text-2xl" disabled={!file} busy={busy} onClick={send}>
-            Send for scoring
-          </Rpg>
-          {file && !busy && (
-            <button type="button" onClick={reset} className="label flex items-center gap-2 self-start text-xs hover:underline">
-              <RotateCcw className="size-4" strokeWidth={2.5} /> pick another photo
-            </button>
-          )}
-        </div>
-      </div>
-    </section>
+          <Button size="xl" className="w-full" disabled={!file || busy} onClick={submit}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {busy ? 'Measuring' : 'Submit page'}
+          </Button>
+        </FieldGroup>
+      </CardContent>
+    </Card>
   );
 }
 
-// ── One upload, as a floating polaroid memory ────────────────────────
-function PageMemory({ c, i }: { c: SlambookContribution; i: number }) {
-  const { fetchImage } = useSlambookAuth();
-  const [thumb, setThumb] = useState<string | null>(null);
+function LatestResult({ c }: { c: SlambookContribution | undefined }) {
+  if (!c) {
+    return (
+      <Card className="h-full">
+        <CardHeader>
+          <CardTitle>Latest result</CardTitle>
+          <CardDescription>Your score, quote and payout appear here seconds after you submit.</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+  const amount = amountOf(c);
+  const dims = (Object.keys(DIMENSION_LABELS) as Dimension[]).map((k) => [k, c.dimensions?.[k]?.score ?? null] as const);
+  return (
+    <Card className="h-full">
+      <CardHeader>
+        <CardDescription>Latest result</CardDescription>
+        <CardTitle className="truncate text-lg">{c.title}</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6">
+        <PayoutTrack status={c.status} />
+        <div className="grid grid-cols-2 gap-6">
+          <div>
+            <p className="text-sm text-muted-foreground">Score</p>
+            <p className="figure text-4xl font-semibold tracking-tight">{c.score ?? '–'}<span className="text-lg font-normal text-muted-foreground">/100</span></p>
+          </div>
+          <div>
+            <p className="text-sm text-muted-foreground">{amount.settled ? 'Paid' : 'Quote'}</p>
+            <p className={cn('figure text-4xl font-semibold tracking-tight', amount.settled && 'text-settled')}>
+              {amount.value ? formatUsdc(amount.value) : '–'}<span className="ml-1 text-lg font-normal text-muted-foreground">USDC</span>
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <StatusBadge status={c.status} />
+          {c.status === 'Paid' && c.payoutTxId && (
+            <Button variant="link" size="sm" className="px-0" asChild>
+              <a href={ALGORAND.explorerTxUrl(c.payoutTxId)} target="_blank" rel="noreferrer">View receipt<ExternalLink data-icon="inline-end" /></a>
+            </Button>
+          )}
+          {c.status === 'In Review' && c.policyReasons?.length ? <p className="text-sm text-muted-foreground">{capitalise(reasonText(c.policyReasons))}.</p> : null}
+          {c.status === 'Rejected' && c.rejectReason && <p className="text-sm text-muted-foreground">{c.rejectReason}</p>}
+        </div>
+        {c.dimensions && (
+          <>
+            <Separator />
+            <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+              {dims.map(([k, v]) => (
+                <div key={k} className="flex flex-col gap-1.5">
+                  <div className="flex justify-between text-sm">
+                    <dt className="text-muted-foreground">{DIMENSION_LABELS[k]}</dt>
+                    <dd className="num font-medium">{v ?? '–'}</dd>
+                  </div>
+                  <div className="h-1 rounded-full bg-muted" aria-hidden>
+                    <div className="h-full rounded-full bg-foreground/80 transition-[width] duration-700" style={{ width: `${(v ?? 0) * 10}%` }} />
+                  </div>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
+function capitalise(s: string) {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+function PagesTable({ rows }: { rows: SlambookContribution[] }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Page</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead className="text-right">Score</TableHead>
+          <TableHead className="text-right">Amount</TableHead>
+          <TableHead className="max-md:hidden">Submitted</TableHead>
+          <TableHead className="text-right"><span className="sr-only">Receipt</span></TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((c) => {
+          const amount = amountOf(c);
+          return (
+            <TableRow key={c.id}>
+              <TableCell>
+                <div className="flex items-center gap-3">
+                  <Thumb id={c.id} />
+                  <div className="min-w-0">
+                    <p className="max-w-56 truncate font-medium">{c.title}</p>
+                    <p className="text-xs text-muted-foreground">{TYPE_LABEL[c.type]}</p>
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell><StatusBadge status={c.status} /></TableCell>
+              <TableCell className="num text-right">{c.score ?? '–'}</TableCell>
+              <TableCell className={cn('num text-right', amount.settled && 'font-medium text-settled', !amount.settled && 'text-muted-foreground')}>
+                {amount.value ? `${formatUsdc(amount.value)} USDC` : '–'}
+              </TableCell>
+              <TableCell className="text-muted-foreground max-md:hidden">{new Date(c.submittedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</TableCell>
+              <TableCell className="text-right">
+                {c.status === 'Paid' && c.payoutTxId ? (
+                  <Button variant="ghost" size="icon-sm" asChild>
+                    <a href={ALGORAND.explorerTxUrl(c.payoutTxId)} target="_blank" rel="noreferrer" aria-label={`Receipt for ${c.title}`}><ExternalLink /></a>
+                  </Button>
+                ) : null}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** The uploader's own photo, fetched once a signed-in session exists. */
+function Thumb({ id }: { id: string }) {
+  const { fetchImage } = useSlambookAuth();
+  const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let url: string | null = null;
-    let live = true;
-    fetchImage(c.id).then((u) => {
+    let alive = true;
+    void fetchImage(id).then((u) => {
       url = u;
-      if (live) setThumb(u);
+      if (alive) setSrc(u);
     });
     return () => {
-      live = false;
+      alive = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [c.id, fetchImage]);
-
-  const typeLabel = TYPES.find((t) => t.id === c.type)?.label ?? c.type;
-  const showScore = c.score !== null && c.status !== 'Scoring' && c.status !== 'Rejected';
-  const tilt = [-1.6, 1.2, -0.8, 1.8][i % 4];
-
-  return (
-    <motion.li
-      layout
-      initial={{ y: 24, rotate: tilt * 2 }}
-      animate={{ y: 0, rotate: tilt }}
-      whileHover={{ rotate: 0, y: -4 }}
-      transition={{ type: 'spring', stiffness: 200, damping: 20 }}
-      className={`memory grid grid-cols-[5.5rem_1fr] gap-4 sm:grid-cols-[7rem_1fr] ${c.status === 'Rejected' ? 'opacity-75 saturate-50' : ''}`}
-    >
-      <div className="relative aspect-[3/4] overflow-hidden rounded-[3px] bg-haze">
-        {thumb ? <img src={thumb} alt="" className="size-full object-cover" /> : <div className="size-full bg-[linear-gradient(180deg,#dde8fa,#ece6fb)]" />}
-        {c.status === 'Scoring' && (
-          <span className="absolute inset-0 grid place-items-center bg-cloud/50 backdrop-blur-[1px]">
-            <Eye className="w-14" />
-          </span>
-        )}
-      </div>
-
-      <div className="flex min-w-0 flex-col gap-2 py-1">
-        <div>
-          <h3 className="title line-clamp-2 text-xl sm:text-2xl">{c.title}</h3>
-          <p className="label text-[0.65rem] text-ink-soft">{typeLabel} · {new Date(c.submittedAt).toLocaleDateString()}</p>
-        </div>
-        <StatusTrack status={c.status} />
-        {c.status === 'Rejected' && c.rejectReason && <p className="text-sm">{c.rejectReason}</p>}
-        {c.status === 'In Review' && c.policyReasons && c.policyReasons.length > 0 && (
-          <p className="text-sm text-ink-soft">A person checks this one: {reasonText(c.policyReasons)}.</p>
-        )}
-
-        <div className="mt-auto flex flex-wrap items-end justify-between gap-3">
-          {showScore ? (
-            <motion.div initial={{ filter: 'blur(8px)' }} animate={{ filter: 'blur(0px)' }} transition={{ duration: 1 }}>
-              <p className="pixel num text-5xl leading-none">{c.score}<span className="text-lg">/100</span></p>
-              <p className="label text-[0.65rem] text-ink-soft">{c.finalScore === null ? 'measured' : 'final score'}</p>
-            </motion.div>
-          ) : (
-            <p className="whisper text-lg text-ink-soft">{c.status === 'Scoring' ? "couldn't be measured yet. a reviewer will look." : ''}</p>
-          )}
-          {c.status === 'Paid' && c.payoutTxId ? (
-            <a href={ALGORAND.explorerTxUrl(c.payoutTxId)} target="_blank" rel="noreferrer" className="group flex items-end gap-1" aria-label="View on-chain receipt">
-              <PaidSeal>paid {formatUsdc(c.rewardBaseUnits)}<span className="label ml-1 text-[0.55em] tracking-wider">USDC</span></PaidSeal>
-              <ArrowUpRight className="size-5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" strokeWidth={2.5} />
-            </a>
-          ) : c.rewardBaseUnits && Number(c.rewardBaseUnits) > 0 ? (
-            <p className="label num text-sm">{formatUsdc(c.rewardBaseUnits)} USDC</p>
-          ) : c.status === 'In Review' && c.quoteBaseUnits && Number(c.quoteBaseUnits) > 0 ? (
-            <p className="label num text-sm">quoted {formatUsdc(c.quoteBaseUnits)} USDC</p>
-          ) : null}
-        </div>
-      </div>
-    </motion.li>
+  }, [id, fetchImage]);
+  return useMemo(
+    () => (src
+      ? <img src={src} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
+      : <div className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-canvas"><FileImage className="size-4 text-muted-foreground" aria-hidden /></div>),
+    [src],
   );
 }
