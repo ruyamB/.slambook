@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
-import { query } from '../db/index';
-import { readPayoutPolicy } from '../config/payoutPolicy';
-import { treasurySummary } from '../services/payoutFlow';
+import { query } from '../db/index.js';
+import { readPayoutPolicy } from '../config/payoutPolicy.js';
+import { treasurySummary } from '../services/payoutFlow.js';
 
 const router = Router();
 

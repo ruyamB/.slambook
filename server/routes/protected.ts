@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
-import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
-import { signTransactionSchema } from '../validation';
+import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth.js';
+import { signTransactionSchema } from '../validation.js';
 
 const router = Router();
 

@@ -1,6 +1,6 @@
-import type { ContributionType } from '../reward';
-import { computeOverall, type DimensionScores } from '../rubric';
-import type { VisualFeatures } from './features';
+import type { ContributionType } from '../reward.js';
+import { computeOverall, type DimensionScores } from '../rubric.js';
+import type { VisualFeatures } from './features.js';
 import trained from './scorer-weights.json' with { type: 'json' };
 
 /**

@@ -1,0 +1,8 @@
+# Never upload secrets, backups or local-only material with `vercel deploy`.
+.env
+.env.*
+.backups
+scorer-space
+brag
+docs
+.impeccable

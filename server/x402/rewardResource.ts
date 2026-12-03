@@ -4,7 +4,7 @@ import { HTTPFacilitatorClient } from '@x402/core/server';
 import type { FacilitatorClient } from '@x402/core/server';
 import { ExactAvmScheme } from '@x402/avm/exact/server';
 import { getSenderFromTransaction } from '@x402/avm';
-import { FACILITATOR_URL, PAYOUT_NETWORK, USDC_ASA_ID, USDC_DECIMALS } from '../config/chain';
+import { FACILITATOR_URL, PAYOUT_NETWORK, USDC_ASA_ID, USDC_DECIMALS } from '../config/chain.js';
 
 /**
  * The x402 reward resource.

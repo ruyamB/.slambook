@@ -1,13 +1,13 @@
 import type { PoolClient } from 'pg';
 import { waitUntil } from '@vercel/functions';
-import { query, withTransaction } from '../db/index';
-import { readPayoutPolicy, type PayoutPolicy } from '../config/payoutPolicy';
-import type { ContributionType } from './reward';
-import { availableFunds, quotePage, treasuryHealth, type Quote } from './pricing';
-import { decide, REASON_TEXT, type Decision } from './policy';
-import { readTreasuryBalance, forgetTreasuryBalance } from './treasury';
-import { runPayout, type PayoutOutcome } from './payout/index';
-import { isOptedIntoUsdc } from './payout/algorandX402';
+import { query, withTransaction } from '../db/index.js';
+import { readPayoutPolicy, type PayoutPolicy } from '../config/payoutPolicy.js';
+import type { ContributionType } from './reward.js';
+import { availableFunds, quotePage, treasuryHealth, type Quote } from './pricing.js';
+import { decide, REASON_TEXT, type Decision } from './policy.js';
+import { readTreasuryBalance, forgetTreasuryBalance } from './treasury.js';
+import { runPayout, type PayoutOutcome } from './payout/index.js';
+import { isOptedIntoUsdc } from './payout/algorandX402.js';
 
 /**
  * The money path after a page is measured:

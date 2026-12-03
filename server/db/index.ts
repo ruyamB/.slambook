@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import type { PoolClient, QueryResult, QueryResultRow } from 'pg';
 import dotenv from 'dotenv';
-import { installDatabaseDnsOverride } from './dnsOverride';
+import { installDatabaseDnsOverride } from './dnsOverride.js';
 
 dotenv.config();
 installDatabaseDnsOverride();

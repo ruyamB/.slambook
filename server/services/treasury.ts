@@ -1,5 +1,5 @@
 import algosdk from 'algosdk';
-import { ALGOD_URL, USDC_ASA_ID, getTreasury } from '../config/chain';
+import { ALGOD_URL, USDC_ASA_ID, getTreasury } from '../config/chain.js';
 
 /** How long a display-only balance read is reused. Quotes never use the cache. */
 const CACHE_MS = 10_000;

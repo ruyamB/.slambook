@@ -1,9 +1,9 @@
-import { query, withTransaction } from '../../db/index';
-import { USDC_ASA_ID } from '../../config/chain';
-import type { PayableReward, SettledReward } from '../../x402/rewardResource';
-import { computeReward, type ContributionType } from '../reward';
-import { AlgorandX402Payout } from './algorandX402';
-import type { PayoutProvider } from './types';
+import { query, withTransaction } from '../../db/index.js';
+import { USDC_ASA_ID } from '../../config/chain.js';
+import type { PayableReward, SettledReward } from '../../x402/rewardResource.js';
+import { computeReward, type ContributionType } from '../reward.js';
+import { AlgorandX402Payout } from './algorandX402.js';
+import type { PayoutProvider } from './types.js';
 
 /** A payout stuck in `Paying` longer than this may be retried (after checking for a receipt). */
 const STALE_PAYING_MS = 5 * 60 * 1000;

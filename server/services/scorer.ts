@@ -1,8 +1,8 @@
-import { query } from '../db/index';
-import type { ContributionType } from './reward';
-import { isPossibleDuplicate } from './rubric';
-import { extractFeatures } from './vision/features';
-import { featureVector, scoreFeatures } from './vision/score';
+import { query } from '../db/index.js';
+import type { ContributionType } from './reward.js';
+import { isPossibleDuplicate } from './rubric.js';
+import { extractFeatures } from './vision/features.js';
+import { featureVector, scoreFeatures } from './vision/score.js';
 
 /**
  * Scores a stored photo in-process with the visual classifier (no AI model,

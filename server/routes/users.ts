@@ -2,9 +2,9 @@ import { Router, Request, Response } from 'express';
 import algosdk from 'algosdk';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { query } from '../db/index';
-import { walletAddressSchema, challengeSchema } from '../validation';
-import { NONCE_TTL_MS, requireWalletAuth, issueSessionToken, type AuthenticatedRequest } from '../middleware/auth';
+import { query } from '../db/index.js';
+import { walletAddressSchema, challengeSchema } from '../validation.js';
+import { NONCE_TTL_MS, requireWalletAuth, issueSessionToken, type AuthenticatedRequest } from '../middleware/auth.js';
 
 const router = Router();
 
