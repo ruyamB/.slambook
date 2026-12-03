@@ -1,9 +1,9 @@
 import algosdk from 'algosdk';
 import { wrapFetchWithPayment, x402Client, decodePaymentResponseHeader } from '@x402/fetch';
 import { ExactAvmScheme, toClientAvmSigner } from '@x402/avm';
-import { ALGOD_URL, PAYOUT_NETWORK, USDC_ASA_ID, getTreasury, publicApiBaseUrl } from '../../config/chain';
-import { REWARD_ROUTE_PREFIX } from '../../x402/rewardResource';
-import type { PayoutProvider, PayoutRequest, PayoutReceipt } from './types';
+import { ALGOD_URL, PAYOUT_NETWORK, USDC_ASA_ID, getTreasury, publicApiBaseUrl } from '../../config/chain.js';
+import { REWARD_ROUTE_PREFIX } from '../../x402/rewardResource.js';
+import type { PayoutProvider, PayoutRequest, PayoutReceipt } from './types.js';
 
 /** An ASA transfer to a wallet that never opted into USDC fails the facilitator's simulation. */
 export async function isOptedIntoUsdc(address: string): Promise<boolean> {

@@ -1,5 +1,5 @@
-import type { PayoutPolicy } from '../config/payoutPolicy';
-import type { Quote } from './pricing';
+import type { PayoutPolicy } from '../config/payoutPolicy.js';
+import type { Quote } from './pricing.js';
 
 /**
  * Policy: may this page be paid right now, with no person involved?

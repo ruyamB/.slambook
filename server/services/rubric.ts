@@ -1,4 +1,4 @@
-import type { ContributionType } from './reward';
+import type { ContributionType } from './reward.js';
 
 /**
  * The marks the visual classifier measures from the photo, each 0–10

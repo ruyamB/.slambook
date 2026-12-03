@@ -1,5 +1,5 @@
-import type { PayoutPolicy } from '../config/payoutPolicy';
-import { computeReward, type ContributionType } from './reward';
+import type { PayoutPolicy } from '../config/payoutPolicy.js';
+import { computeReward, type ContributionType } from './reward.js';
 
 /**
  * Pricing: what the treasury can afford to pay for a page. Pure functions, all

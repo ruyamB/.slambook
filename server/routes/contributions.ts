@@ -1,11 +1,11 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import multer from 'multer';
-import { query, withTransaction } from '../db/index';
-import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
-import { contributionTypeSchema, ALGORAND_ADDRESS } from '../validation';
-import { scoreContribution } from '../services/scorer';
-import { quoteAndDecide } from '../services/payoutFlow';
+import { query, withTransaction } from '../db/index.js';
+import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth.js';
+import { contributionTypeSchema, ALGORAND_ADDRESS } from '../validation.js';
+import { scoreContribution } from '../services/scorer.js';
+import { quoteAndDecide } from '../services/payoutFlow.js';
 import { z } from 'zod';
 
 const router = Router();

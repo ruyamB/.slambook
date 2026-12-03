@@ -1,16 +1,16 @@
 import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import rateLimit from 'express-rate-limit';
-import contributionsRouter from './routes/contributions';
-import protectedRouter from './routes/protected';
-import settlementsRouter from './routes/settlements';
-import usersRouter from './routes/users';
-import adminRouter from './routes/admin';
-import statsRouter from './routes/stats';
-import { query } from './db/index';
-import { getTreasury, resolveApiBaseUrl } from './config/chain';
-import { mountRewardResource } from './x402/rewardResource';
-import { findPayableReward, recordSettlement } from './services/payout/index';
+import contributionsRouter from './routes/contributions.js';
+import protectedRouter from './routes/protected.js';
+import settlementsRouter from './routes/settlements.js';
+import usersRouter from './routes/users.js';
+import adminRouter from './routes/admin.js';
+import statsRouter from './routes/stats.js';
+import { query } from './db/index.js';
+import { getTreasury, resolveApiBaseUrl } from './config/chain.js';
+import { mountRewardResource } from './x402/rewardResource.js';
+import { findPayableReward, recordSettlement } from './services/payout/index.js';
 
 dotenv.config();
 

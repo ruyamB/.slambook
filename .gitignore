@@ -33,3 +33,6 @@ brag/
 
 # Local database backups (never commit)
 .backups/
+
+.vercel
+.env*

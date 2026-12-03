@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import algosdk from 'algosdk';
 import crypto from 'crypto';
-import { query } from '../db/index';
+import { query } from '../db/index.js';
 
 const NONCE_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;

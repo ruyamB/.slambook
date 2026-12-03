@@ -1,13 +1,13 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { query } from '../db/index';
-import { issueAdminToken, requireAdmin, type AdminRequest } from '../middleware/admin';
-import { getTreasury, PAYOUT_NETWORK } from '../config/chain';
-import { usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward';
-import { scoreContribution, recordTrainingExample } from '../services/scorer';
-import { approveAndPay, quoteAndDecide, retryPayout, treasurySummary } from '../services/payoutFlow';
-import { applyMeaning, MEANING_RANGE } from '../services/rubric';
+import { query } from '../db/index.js';
+import { issueAdminToken, requireAdmin, type AdminRequest } from '../middleware/admin.js';
+import { getTreasury, PAYOUT_NETWORK } from '../config/chain.js';
+import { usdcPerPoint, TYPE_MULTIPLIERS } from '../services/reward.js';
+import { scoreContribution, recordTrainingExample } from '../services/scorer.js';
+import { approveAndPay, quoteAndDecide, retryPayout, treasurySummary } from '../services/payoutFlow.js';
+import { applyMeaning, MEANING_RANGE } from '../services/rubric.js';
 
 const router = Router();
 
