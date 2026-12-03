@@ -16,9 +16,18 @@ const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const pct = (v: number) => `${(v * 100).toFixed(v < 0.01 ? 2 : 1)}%`;
 const mark = (v: number) => Math.round(clamp(v) * 100) / 10; // 0–10, one decimal
 
-/** Headings, page numbers and photo noise leave a little "hand ink" on any page. */
-const HAND_FLOOR = 0.005;
-const MARGIN_FLOOR = 0.006;
+/**
+ * Calibrated on 61 rated photos (calibration/ratings*.csv, npm run eval:scorer).
+ * Floors: print the engine cannot place (curled lines, ornaments, stamps) leaves some
+ * "hand ink" on clean pages too; they sit around the clean pages' median.
+ * Full marks: about the 90th percentile of annotated pages.
+ */
+const HAND_FLOOR = 0.01;
+const MARGIN_FLOOR = 0.008;
+const HAND_FULL = 0.1;
+const MARGIN_FULL = 0.07;
+const SPREAD_FLOOR = 0.3;
+const SPREAD_FULL = 0.6;
 
 export const MODEL_HAND_TUNED = 'visual-v1 (hand-tuned)';
 
@@ -32,25 +41,25 @@ export interface VisualScore {
 export function visualMarks(f: VisualFeatures): DimensionScores {
   const hand = Math.max(0, f.handInk - HAND_FLOOR);
   const margin = Math.max(0, f.marginInk - MARGIN_FLOOR);
-  const handPresent = clamp(hand / 0.004);
+  const handPresent = clamp(hand / 0.01);
   const layers = f.colourFamilies + (f.faintInk > 0.001 ? 1 : 0) + (f.darkHandShare > 0.5 && hand > 0.002 ? 1 : 0);
-  const spreadOver = Math.max(0, f.spread - 0.08);
+  const spreadOver = Math.max(0, f.spread - SPREAD_FLOOR);
 
   return {
     handwriting: {
-      score: mark(Math.sqrt(clamp(hand / 0.03))),
+      score: mark(Math.sqrt(clamp(hand / HAND_FULL))),
       reason: `${pct(f.handInk)} of the page is handwriting or marks`,
     },
     effort: {
-      score: mark(0.6 * clamp(hand / 0.05) ** 0.6 + 0.4 * clamp(spreadOver / 0.3)),
+      score: mark(0.6 * clamp(hand / HAND_FULL) ** 0.6 + 0.4 * clamp(spreadOver / SPREAD_FULL)),
       reason: `marks reach ${pct(f.spread)} of the page`,
     },
     margins: {
-      score: mark(clamp(margin / 0.02) ** 0.6),
+      score: mark(clamp(margin / MARGIN_FULL) ** 0.6),
       reason: f.textBlock ? `${pct(f.marginInk)} of the margins carry ink` : 'no printed block found; the whole page counts as margin',
     },
     visualCharacter: {
-      score: mark(handPresent * Math.min(1, (2.5 * f.colourFamilies + 1.5 * Math.min(f.underlines, 4) + 8 * spreadOver) / 10)),
+      score: mark(handPresent * Math.min(1, (2.5 * f.colourFamilies + 1.5 * Math.min(f.underlines, 4) + 8 * (spreadOver / SPREAD_FULL)) / 10)),
       reason: `${f.colourFamilies} pen colour${f.colourFamilies === 1 ? '' : 's'}, ${f.underlines} underline${f.underlines === 1 ? '' : 's'}`,
     },
     temporalDepth: {
@@ -65,6 +74,8 @@ export function visualMarks(f: VisualFeatures): DimensionScores {
 }
 
 export function visualFlags(f: VisualFeatures): string[] {
+  // No printed text lines: a person, a logo, a wall. Nothing else is judged.
+  if (!f.isPage) return ['not_a_page'];
   const flags: string[] = [];
   const hand = Math.max(0, f.handInk - HAND_FLOOR);
   if (hand < 0.001) {
@@ -72,9 +83,8 @@ export function visualFlags(f: VisualFeatures): string[] {
     if (f.printRegularity > 0.4 && f.inkCoverage > 0.02) flags.push('printed_only');
   }
   if (f.photoQuality < 0.45) flags.push('poor_photo');
-  // Dark ink inside the printed block that is only half like print: can't tell pen from type.
-  const unsureDark = f.darkHandShare > 0.1 && f.darkHandShare < 0.9;
-  if (f.photoQuality < 0.6 || unsureDark) flags.push('low_confidence');
+  // Few print lines found (tight crop, steep angle): print and pen are harder to tell apart.
+  if (f.photoQuality < 0.6 || f.printLines < 6) flags.push('low_confidence');
   return flags;
 }
 
@@ -120,6 +130,7 @@ const weightsFile = trained as WeightsFile;
 export function scoreFeatures(f: VisualFeatures, type: ContributionType, weights: WeightsFile = weightsFile): VisualScore {
   const dimensions = visualMarks(f);
   const flags = visualFlags(f);
+  if (!f.isPage) return { overall: 0, model: weights.model ? 'visual-trained' : MODEL_HAND_TUNED, dimensions, flags };
   if (weights.model) {
     return { overall: predict(weights.model, f, type), model: `visual-trained (${weights.examples} reviewed pages, ${weights.trainedAt})`, dimensions, flags };
   }
