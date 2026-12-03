@@ -14,7 +14,8 @@
     "typecheck:server": "tsc -p tsconfig.server.json",
     "smoke:x402": "tsx scripts/x402-smoke.ts",
     "train:scorer": "tsx scripts/train-scorer.ts",
-    "score:photo": "tsx scripts/dev/features.ts"
+    "score:photo": "tsx scripts/dev/features.ts",
+    "eval:scorer": "tsx scripts/eval-scorer.ts"
   },
   "dependencies": {
     "@blockshake/defly-connect": "^1.2.1",

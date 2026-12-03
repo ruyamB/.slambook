@@ -96,6 +96,7 @@ const QUEUES: { status: ContributionStatus; label: string }[] = [
 const FLAG_TEXT: Record<string, string> = {
   no_handwriting: 'No handwriting found',
   printed_only: 'Printed text only',
+  not_a_page: 'Not a book page',
   possible_duplicate: 'Possible duplicate',
   poor_photo: 'Blurry or dark photo',
   low_confidence: 'Measurement unsure',

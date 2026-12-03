@@ -36,3 +36,8 @@ brag/
 
 .vercel
 .env*
+
+# Calibration images and report stay local (licences in calibration/manifest.csv)
+calibration/images/
+calibration/report.html
+calibration/features.json

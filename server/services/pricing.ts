@@ -24,7 +24,7 @@ export interface TreasuryState {
 }
 
 /** Flags meaning there is nothing to pay for: no human marks on the page. */
-export const INELIGIBLE_FLAGS = ['no_handwriting', 'printed_only'] as const;
+export const INELIGIBLE_FLAGS = ['no_handwriting', 'printed_only', 'not_a_page'] as const;
 
 export interface Quote {
   amountBaseUnits: number;

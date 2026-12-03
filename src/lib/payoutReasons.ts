@@ -1,6 +1,6 @@
 /** Plain-language payout policy reasons (mirrors REASON_TEXT in server/services/policy.ts). */
 export const REASON_TEXT: Record<string, string> = {
-  ineligible: 'no handwriting on the page, so there is nothing to pay for',
+  ineligible: 'this is not a printed page with handwriting on it, so there is nothing to pay for',
   treasury_empty: 'the treasury is empty right now; it will be paid when it is refilled',
   auto_disabled: 'automatic payouts are switched off',
   'flag:low_confidence': 'the measurement was unsure',

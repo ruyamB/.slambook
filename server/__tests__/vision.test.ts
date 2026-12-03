@@ -5,12 +5,13 @@ import { scoreFeatures, featureVector } from '../services/vision/score';
 import { phashDistance, isPossibleDuplicate, DUPLICATE_PHASH_DISTANCE } from '../services/rubric';
 import { fit, predictInputs, crossValidate, type Example } from '../../scripts/train-scorer';
 
-/** A synthetic photo of a printed page: cream paper on a dark table, 22 lines of "type". */
+const WORDS = 'the reader turned each page slowly and found that every line held a small surprise waiting for someone patient enough to notice it'.split(' ');
+
+/** A synthetic photo of a printed page: cream paper on a dark table, 22 lines of serif type. */
 function pageSvg(extra = '', paper = '#efe8d6'): string {
   const lines = Array.from({ length: 22 }, (_, i) => {
-    const y = 160 + i * 26;
-    // words: short dark blocks with gaps, so rows look like print
-    return Array.from({ length: 9 }, (_, w) => `<rect x="${170 + w * 52}" y="${y}" width="${38 + ((i + w) % 3) * 5}" height="11" fill="#222"/>`).join('');
+    const words = Array.from({ length: 8 }, (_, w) => WORDS[(i * 5 + w) % WORDS.length]).join(' ');
+    return `<text x="170" y="${170 + i * 26}" font-family="Georgia, 'Times New Roman', serif" font-size="17" fill="#222">${words}</text>`;
   }).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000">
     <rect width="800" height="1000" fill="#3a3027"/>
@@ -60,10 +61,22 @@ describe('visual classifier', () => {
     expect(annotated.underlines).toBeGreaterThanOrEqual(2);
   });
 
-  it('scores the annotated page well above the printed one', () => {
+  it('scores a heavily annotated page well above the printed one', async () => {
     const none = { version: 1, trainedAt: null, examples: 0, model: null };
-    const a = scoreFeatures(annotated, 'marginalia', none);
+    // Both margins and the foot filled with notes in two pens, plus underlining.
+    const HEAVY = `${MARGIN_NOTES}
+      <g fill="none" stroke="#1d3fb5" stroke-width="3" stroke-linecap="round">
+        ${Array.from({ length: 12 }, (_, i) => `<path d="M40 ${180 + i * 40} q 10 -16 20 0 t 20 0 t 20 0 t 20 0 t 20 0"/>`).join('')}
+        ${Array.from({ length: 12 }, (_, i) => `<path d="M650 ${180 + i * 40} q 10 -16 20 0 t 20 0 t 20 0 t 20 0 t 20 0"/>`).join('')}
+      </g>
+      <g fill="none" stroke="#b3202e" stroke-width="3">
+        ${Array.from({ length: 4 }, (_, i) => `<path d="M90 ${780 + i * 40} q 14 -20 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0 t 28 0"/>`).join('')}
+        ${[196, 248, 352, 456].map((y) => `<path d="M168 ${y + 4} L 600 ${y + 4}"/>`).join('')}
+      </g>`;
+    const heavy = await extractFeatures(await render(pageSvg(HEAVY)));
+    const a = scoreFeatures(heavy, 'marginalia', none);
     expect(a.overall).toBeGreaterThan(35);
+    expect(a.overall).toBeGreaterThan(scoreFeatures(printed, 'marginalia', none).overall + 30);
     expect(a.flags).not.toContain('no_handwriting');
     for (const d of Object.values(a.dimensions)) expect(d?.reason).toBeTruthy();
   });
@@ -112,6 +125,40 @@ describe('visual classifier', () => {
   it('never fingerprints a page without handwriting', () => {
     expect(printed.handPrint).toBeNull();
     expect(isPossibleDuplicate(printed, annotated)).toBe(false);
+  });
+
+  it('reads a page photographed at an angle', async () => {
+    const tilted = await sharp(await render(pageSvg())).rotate(18, { background: '#3a3027' }).jpeg({ quality: 88 }).toBuffer();
+    const f = await extractFeatures(tilted);
+    expect(f.isPage).toBe(true);
+    expect(f.printLines).toBeGreaterThanOrEqual(10);
+    expect(scoreFeatures(f, 'marginalia', { version: 1, trainedAt: null, examples: 0, model: null }).flags).toContain('no_handwriting');
+  });
+
+  it('does not count a two-page spread\'s gutter as handwriting', async () => {
+    const column = (x: number) => Array.from({ length: 22 }, (_, i) =>
+      `<text x="${x}" y="${120 + i * 34}" font-family="Georgia, serif" font-size="19" fill="#222">${Array.from({ length: 5 }, (_, w) => WORDS[(i * 3 + w) % WORDS.length]).join(' ')}</text>`).join('');
+    const spread = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="900"><rect width="1000" height="900" fill="#3a3027"/>
+      <rect x="20" y="20" width="960" height="860" fill="#efe8d6"/>
+      <rect x="494" y="20" width="12" height="860" fill="#8a8274"/>
+      ${column(60)}${column(560)}</svg>`;
+    const f = await extractFeatures(await render(spread));
+    expect(f.isPage).toBe(true);
+    const s = scoreFeatures(f, 'marginalia', { version: 1, trainedAt: null, examples: 0, model: null });
+    expect(s.overall).toBeLessThan(10);
+    expect(s.flags).toContain('no_handwriting');
+  });
+
+  it('scores a photo with no printed lines as not a page', async () => {
+    const photo = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000">
+      <defs><radialGradient id="g"><stop offset="0" stop-color="#d9b38c"/><stop offset="1" stop-color="#3b4a5c"/></radialGradient></defs>
+      <rect width="800" height="1000" fill="url(#g)"/><circle cx="400" cy="380" r="150" fill="#c49a76"/>
+      <rect x="250" y="540" width="300" height="420" rx="60" fill="#2d3e57"/></svg>`;
+    const f = await extractFeatures(await render(photo));
+    expect(f.isPage).toBe(false);
+    const s = scoreFeatures(f, 'marginalia', { version: 1, trainedAt: null, examples: 0, model: null });
+    expect(s.overall).toBe(0);
+    expect(s.flags).toEqual(['not_a_page']);
   });
 
   it('uses a trained model when one is present', () => {
